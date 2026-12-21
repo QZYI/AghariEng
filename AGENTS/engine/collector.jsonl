@@ -1,0 +1,12 @@
+{"op":"scenes"}
+{"op":"open_scene","name":"Ball Funnel"}
+{"op":"inspect"}
+{"op":"play"}
+{"op":"measure","frames":80}
+{"op":"press_button","id":70,"key":"spawn-one"}
+{"op":"measure","frames":40}
+{"op":"console","source":"(()=>{const e=Scene.Entities.find(e=>e.Body?.mode===\"Dynamic\");e.Position=new Vector3(0,-6.95,0);Physics.SetVelocity(e,[0,-2,0]);})()"}
+{"op":"measure","frames":60}
+{"op":"inspect"}
+{"op":"stop"}
+{"op":"quit"}

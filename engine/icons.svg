@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <symbol id="Play" viewBox="0 0 20 20"><path d="M5,3 17,10 5,17 5,3"/></symbol>
+  <symbol id="Stop" viewBox="0 0 20 20"><path d="M4,4 16,4 16,16 4,16 4,4"/></symbol>
+  <symbol id="Move" viewBox="0 0 20 20"><path d="M2,10 18,10 M10,2 10,18 M5,7 2,10 5,13 M15,7 18,10 15,13 M7,5 10,2 13,5 M7,15 10,18 13,15"/></symbol>
+  <symbol id="Rotate" viewBox="0 0 20 20"><path d="M3,8 5,4 10,2 15,4 18,9 17,14 13,17 7,17 3,13 M3,17 3,13 7,13"/></symbol>
+  <symbol id="Scale" viewBox="0 0 20 20"><path d="M3,11 9,11 9,17 3,17 3,11 M9,11 17,3 11,3 M17,3 17,9"/></symbol>
+  <symbol id="Inspector" viewBox="0 0 20 20"><path d="M3,5 17,5 M3,10 17,10 M3,15 17,15 M6,3 6,7 M14,8 14,12 M6,13 6,17"/></symbol>
+  <symbol id="Sun" viewBox="0 0 20 20"><path d="M6,8 8,6 12,6 14,8 14,12 12,14 8,14 6,12 6,8 M10,1 10,3 M1,10 3,10 M10,17 10,19 M17,10 19,10 M4,4 5,5 M15,15 16,16 M4,16 5,15 M15,5 16,4"/></symbol>
+  <symbol id="Chart" viewBox="0 0 20 20"><path d="M2,11 5,11 8,4 11,16 14,8 16,11 18,11"/></symbol>
+  <symbol id="Viewport" viewBox="0 0 20 20"><path d="M2,4 18,4 18,15 2,15 2,4 M10,15 10,18 M6,18 14,18"/></symbol>
+  <symbol id="Save" viewBox="0 0 20 20"><path d="M3,3 13,3 17,7 17,17 3,17 3,3 M6,17 6,11 14,11 14,17 M7,6 11,6"/></symbol>
+  <symbol id="Cube" viewBox="0 0 20 20"><path d="M10,2 17,6 17,14 10,18 3,14 3,6 10,2 M3,6 10,10 17,6 M10,10 10,18"/></symbol>
+  <symbol id="Camera" viewBox="0 0 20 20"><path d="M2,5 12,5 12,15 2,15 2,5 M12,9 18,5 18,15 12,11"/></symbol>
+  <symbol id="Group" viewBox="0 0 20 20"><path d="M3,3 13,3 13,13 3,13 3,3 M7,13 7,17 17,17 17,7 13,7"/></symbol>
+  <symbol id="Canvas" viewBox="0 0 20 20"><path d="M2,4 18,4 18,16 2,16 2,4 M7,4 7,16 M7,8 18,8"/></symbol>
+  <symbol id="Body" viewBox="0 0 20 20"><path d="M10,2 15,4 17,9 15,14 10,16 5,14 3,9 5,4 10,2 M2,18 18,18 M10,5 10,12 M7,9 10,12 13,9"/></symbol>
+  <symbol id="Empty" viewBox="0 0 20 20"><path d="M2,7 2,3 6,3 M14,3 18,3 18,7 M18,13 18,17 14,17 M6,17 2,17 2,13"/></symbol>
+  <symbol id="Plus" viewBox="0 0 20 20"><path d="M3,10 17,10 M10,3 10,17"/></symbol>
+  <symbol id="Folder" viewBox="0 0 20 20"><path d="M2,4 8,4 10,6 18,6 18,16 2,16 2,4"/></symbol>
+  <symbol id="Import" viewBox="0 0 20 20"><path d="M10,2 10,13 M6,9 10,13 14,9 M3,12 3,17 17,17 17,12"/></symbol>
+  <symbol id="Image" viewBox="0 0 20 20"><path d="M2,4 18,4 18,16 2,16 2,4 M2,15 8,10 11,12 14,9 18,13 M6,7 7,7"/></symbol>
+  <symbol id="Material" viewBox="0 0 20 20"><path d="M10,2 16,5 18,10 16,15 10,18 4,15 2,10 4,5 10,2 M5,11 9,12 14,8 15,6"/></symbol>
+  <symbol id="Shader" viewBox="0 0 20 20"><path d="M6,6 2,10 6,14 M14,6 18,10 14,14 M8,16 12,4"/></symbol>
+  <symbol id="Local" viewBox="0 0 20 20"><path d="M5,3 5,15 17,15 M5,15 14,6"/></symbol>
+  <symbol id="World" viewBox="0 0 20 20"><path d="M10,2 16,5 18,10 16,15 10,18 4,15 2,10 4,5 10,2 M2,10 18,10 M10,2 7,7 7,13 10,18 13,13 13,7 10,2"/></symbol>
+  <symbol id="Trash" viewBox="0 0 20 20"><path d="M5,6 5,17 15,17 15,6 M3,6 17,6 M8,3 12,3 M8,9 8,14 M12,9 12,14"/></symbol>
+  <symbol id="Copy" viewBox="0 0 20 20"><path d="M7,7 17,7 17,17 7,17 7,7 M3,13 3,3 13,3"/></symbol>
+  <symbol id="Font" viewBox="0 0 20 20"><path d="M3,16 10,3 17,16 M6,11 14,11"/></symbol>
+  <symbol id="Terrain" viewBox="0 0 20 20"><path d="M1,16 8,4 12,11 15,7 19,16 1,16 M6,8 8,10 10,8"/></symbol>
+  <symbol id="Curve" viewBox="0 0 20 20"><path d="M2,16 6,16 9,13 11,7 14,4 18,4 M2,16 2,7 5,7 M18,4 18,13 15,13"/></symbol>
+  <symbol id="Audio" viewBox="0 0 20 20"><path d="M2,8 5,8 10,4 10,16 5,12 2,12 2,8 M13,7 15,10 13,13 M16,4 19,10 16,16"/></symbol>
+  <symbol id="Eye" viewBox="0 0 20 20"><path d="M1,10 5,6 10,4 15,6 19,10 15,14 10,16 5,14 1,10 M7,10 10,7 13,10 10,13 7,10"/></symbol>
+  <symbol id="Lock" viewBox="0 0 20 20"><path d="M4,9 16,9 16,17 4,17 4,9 M6,9 6,6 8,3 12,3 14,6 14,9 M10,12 10,14"/></symbol>
+  <symbol id="Check" viewBox="0 0 20 20"><path d="M3,3 17,3 17,17 3,17 3,3 M6,10 9,13 14,7"/></symbol>
+  <symbol id="Dropdown" viewBox="0 0 20 20"><path d="M2,4 18,4 18,16 2,16 2,4 M6,8 10,12 14,8"/></symbol>
+  <symbol id="Slider" viewBox="0 0 20 20"><path d="M2,10 7,10 M13,10 18,10 M7,10 10,7 13,10 10,13 7,10"/></symbol>
+  <symbol id="Particles" viewBox="0 0 20 20"><path d="M4,16 11,9 M5,8 6,4 9,5 8,8 5,8 M12,6 14,2 16,6 14,8 12,6 M12,13 15,10 18,13 15,16 12,13 M3,13 2,10 M7,17 10,18"/></symbol>
+<symbol id="Animation" viewBox="0 0 20 20"><path d="M1,10 8,3 15,10 8,17 1,10 M13,3 19,10 13,17"/></symbol>
+  <symbol id="Bone" viewBox="0 0 20 20"><path d="M4,12 12,4 12,2 14,1 16,2 16,4 18,4 19,6 18,8 16,8 8,16 8,18 6,19 4,18 4,16 2,16 1,14 2,12 4,12"/></symbol>
+  <symbol id="Skeleton" viewBox="0 0 20 20"><path d="M8,3 10,1 12,3 10,5 8,3 M10,5 10,12 M2,11 5,7 15,7 18,11 M5,18 7,12 13,12 15,18 M7,9.5 13,9.5"/></symbol>
+  <symbol id="Keyboard" viewBox="0 0 20 20"><path d="M1,4 19,4 19,16 1,16 1,4 M4,7 6,7 M9,7 11,7 M14,7 16,7 M4,10 6,10 M9,10 11,10 M14,10 16,10 M6,13 14,13"/></symbol>
+  <symbol id="Capsule" viewBox="0 0 20 20"><path d="M5,7 6,4 8,2 12,2 14,4 15,7 15,13 14,16 12,18 8,18 6,16 5,13 5,7 M5,7 15,7 M5,13 15,13"/></symbol>
+  <symbol id="Cylinder" viewBox="0 0 20 20"><path d="M3,5 5,3 10,2 15,3 17,5 15,7 10,8 5,7 3,5 3,15 5,17 10,18 15,17 17,15 17,5"/></symbol>
+  <symbol id="Billboard" viewBox="0 0 20 20"><path d="M2,3 18,3 18,13 2,13 2,3 M10,13 10,18 M6,18 14,18 M5,10 8,7 11,10 14,6 16,9"/></symbol>
+</svg>

@@ -1,0 +1,38 @@
+{
+  "Cargo.toml": {
+    "mtime": 1797366239.4462862,
+    "seen": 1797370810.4516141,
+    "ast_hash": "0b05d6649d223afc615c15b624d5a24b",
+    "semantic_hash": "0b05d6649d223afc615c15b624d5a24b"
+  },
+  "engine/main.rs": {
+    "mtime": 1797370482.1925735,
+    "seen": 1797370810.4516196,
+    "ast_hash": "7298403064552b0446c1b5908f1a7f35",
+    "semantic_hash": "7298403064552b0446c1b5908f1a7f35"
+  },
+  "engine/renderer.rs": {
+    "mtime": 1797369554.524067,
+    "seen": 1797370810.4516225,
+    "ast_hash": "0cb570ab8d634c817fe13518688f042d",
+    "semantic_hash": "0cb570ab8d634c817fe13518688f042d"
+  },
+  "engine/script.rs": {
+    "mtime": 1797370460.6898713,
+    "seen": 1797370810.451624,
+    "ast_hash": "a723d13cd93a6af76b2565f351eea8a0",
+    "semantic_hash": "a723d13cd93a6af76b2565f351eea8a0"
+  },
+  "engine/script_api.js": {
+    "mtime": 1797370354.4295197,
+    "seen": 1797370810.451625,
+    "ast_hash": "63869b3139f4059467a56aee4cdb7eba",
+    "semantic_hash": "63869b3139f4059467a56aee4cdb7eba"
+  },
+  "engine/ui.rs": {
+    "mtime": 1797370548.4847932,
+    "seen": 1797370810.4516265,
+    "ast_hash": "fe0bfff45d4388b6d84ff0348a7d481c",
+    "semantic_hash": "fe0bfff45d4388b6d84ff0348a7d481c"
+  }
+}

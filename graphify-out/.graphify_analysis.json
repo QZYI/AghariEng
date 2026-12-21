@@ -1,0 +1,378 @@
+{
+  "communities": {
+    "0": [
+      "bail",
+      "compiler",
+      "context",
+      "duration",
+      "engine_main",
+      "engine_main_main",
+      "engine_main_preserve_script_properties",
+      "engine_main_refresh_script_properties",
+      "engine_main_refreshing_script_defaults_preserves_matching_values_and_reconciles_properties",
+      "engine_main_render_items",
+      "engine_main_stopping_play_preserves_attached_properties_but_not_runtime_entities",
+      "engine_script",
+      "engine_script_attached_scripts_expose_and_update_decorated_properties",
+      "engine_script_compile_context",
+      "engine_script_decorated_script_creates_and_rotates_multiple_engine_meshes",
+      "engine_script_gameruntime",
+      "engine_script_gameruntime_entities_to_json",
+      "engine_script_gameruntime_inspect_scripts",
+      "engine_script_gameruntime_invoke_host",
+      "engine_script_gameruntime_load",
+      "engine_script_gameruntime_read_scene_entities",
+      "engine_script_gameruntime_read_scripts",
+      "engine_script_gameruntime_scripts_to_json",
+      "engine_script_gameruntime_set_entity_state",
+      "engine_script_gameruntime_set_scene",
+      "engine_script_gameruntime_shutdown",
+      "engine_script_gameruntime_snapshot",
+      "engine_script_gameruntime_update",
+      "engine_script_hostargument",
+      "engine_script_hostargument_number",
+      "engine_script_hostargument_string",
+      "engine_script_initialize_v8",
+      "engine_script_read_vector",
+      "engine_script_sceneentity",
+      "engine_script_sceneproperty",
+      "engine_script_scenescript",
+      "engine_script_script_api",
+      "engine_script_transpile_typescript",
+      "engine_script_v8_initialization",
+      "engine_script_validate_transform",
+      "filename",
+      "global",
+      "globals",
+      "handleropts",
+      "instant",
+      "once",
+      "options",
+      "ownedisolate",
+      "path",
+      "result",
+      "sourcemap",
+      "super",
+      "try_with_handler",
+      "value",
+      "windowevent"
+    ],
+    "1": [
+      "bindgroup",
+      "bindgrouplayout",
+      "buffer",
+      "clippedprimitive",
+      "device",
+      "deviceext",
+      "engine_renderer",
+      "engine_renderer_builtin_cube_geometry",
+      "engine_renderer_builtin_cube_has_separate_flat_normals_for_each_face",
+      "engine_renderer_create_depth_target",
+      "engine_renderer_create_scene_bind_group",
+      "engine_renderer_depth_format",
+      "engine_renderer_enginecamera_default",
+      "engine_renderer_enginerenderitem",
+      "engine_renderer_enginetransform",
+      "engine_renderer_enginetransform_default",
+      "engine_renderer_frame_uniforms",
+      "engine_renderer_frameuniforms",
+      "engine_renderer_gpumesh",
+      "engine_renderer_instance_uniforms",
+      "engine_renderer_instanceuniforms",
+      "engine_renderer_meshvertex",
+      "engine_renderer_render_viewport_uses_the_editor_view_and_clips_to_the_target",
+      "engine_renderer_renderer",
+      "engine_renderer_renderer_ensure_instance_capacity",
+      "engine_renderer_renderer_new",
+      "engine_renderer_renderer_render",
+      "engine_renderer_renderer_resize",
+      "engine_renderer_renderer_set_camera",
+      "engine_renderer_renderer_write_frame_uniforms",
+      "engine_renderer_renderviewport",
+      "engine_renderer_renderviewport_new",
+      "engine_renderer_rs_rect",
+      "engine_renderer_shader",
+      "engine_renderer_vertex_attributes",
+      "engine_ui_transform_cube_corner",
+      "engine_ui_uiframe",
+      "engine_ui_uiframe_drop",
+      "hashmap",
+      "hashset",
+      "instance",
+      "pod",
+      "queue",
+      "renderpipeline",
+      "size_of",
+      "surface",
+      "surfaceconfiguration",
+      "texture",
+      "textureformat",
+      "textureid",
+      "texturesdelta",
+      "textureview",
+      "vertexattribute",
+      "window",
+      "zeroable"
+    ],
+    "2": [
+      "context_as_eguicontext",
+      "engine_ui",
+      "engine_ui_camera_smoothing",
+      "engine_ui_egui_key",
+      "engine_ui_gizmo_axis_pixels",
+      "engine_ui_max_camera_distance",
+      "engine_ui_min_camera_distance",
+      "engine_ui_panel_layout",
+      "engine_ui_panelrects",
+      "engine_ui_perspective_gizmo_projection_tracks_depth",
+      "engine_ui_taffy_editor_regions_fit_the_window",
+      "event_as_eguievent",
+      "frame",
+      "id",
+      "key",
+      "keycode",
+      "mousewheeldirection",
+      "mousewheelsource",
+      "mousewheelunit",
+      "order",
+      "prelude",
+      "rawinput",
+      "touchphase",
+      "vec2"
+    ],
+    "3": [
+      "color32",
+      "eguicontext",
+      "engine_ui_edit_script_property",
+      "engine_ui_edit_vector3",
+      "engine_ui_enginemode",
+      "engine_ui_enginemode_editor",
+      "engine_ui_enginemode_playing",
+      "engine_ui_engineui_run",
+      "engine_ui_panel_area",
+      "engine_ui_show_hierarchy",
+      "engine_ui_show_inspector",
+      "engine_ui_show_toolbar",
+      "engine_ui_show_viewport_hint",
+      "engine_ui_uicommand",
+      "engine_ui_uicommand_addentity",
+      "engine_ui_uicommand_deleteentity",
+      "engine_ui_uicommand_startplay",
+      "engine_ui_uicommand_stopplay",
+      "engine_ui_uicommand_updateentity",
+      "ui"
+    ],
+    "4": [
+      "engine_script_api",
+      "engine_script_api_bootstrap",
+      "engine_script_api_construct",
+      "engine_script_api_construct_camera",
+      "engine_script_api_construct_constructor",
+      "engine_script_api_construct_cube",
+      "engine_script_api_inspectscripts",
+      "engine_script_api_mesh",
+      "engine_script_api_mesh_constructor",
+      "engine_script_api_mesh_cube",
+      "engine_script_api_setentitystate",
+      "engine_script_api_setscene",
+      "engine_script_api_shutdown",
+      "engine_script_api_snapshot",
+      "engine_script_api_transform",
+      "engine_script_api_transform_constructor",
+      "engine_script_api_update",
+      "engine_script_api_validaterequirements",
+      "engine_script_api_vector3",
+      "engine_script_api_vector3_constructor"
+    ],
+    "5": [
+      "engine_renderer_enginecamera",
+      "engine_ui_camera_forward",
+      "engine_ui_gizmo_axes_follow_the_camera_perspective",
+      "engine_ui_gizmo_axis_world_length",
+      "engine_ui_project_to_viewport",
+      "engine_ui_projected_gizmo_axes",
+      "engine_ui_rs_rect",
+      "engine_ui_set_camera_orbit",
+      "engine_ui_show_gizmo",
+      "engine_ui_show_selection_outline",
+      "pos2"
+    ],
+    "6": [
+      "eguievent",
+      "engine_ui_engineui",
+      "engine_ui_engineui_camera",
+      "engine_ui_engineui_handle_event",
+      "engine_ui_engineui_push_pointer_button",
+      "engine_ui_modifiers_from_sdl",
+      "event",
+      "mod",
+      "modifiers",
+      "mousebutton"
+    ],
+    "7": [
+      "engine_ui_angle_delta",
+      "engine_ui_camera_distance",
+      "engine_ui_camera_dolly_stays_outside_the_near_plane",
+      "engine_ui_camera_focus_smoothly_moves_toward_its_target",
+      "engine_ui_camera_orbit_keeps_its_focus_at_viewport_center",
+      "engine_ui_dolly_distance",
+      "engine_ui_dot",
+      "engine_ui_engineui_new",
+      "engine_ui_engineui_update_camera"
+    ],
+    "8": [
+      "engine_script_api_runtime",
+      "engine_script_api_runtime_enabled",
+      "engine_script_api_runtime_ondisable",
+      "engine_script_api_runtime_onenable",
+      "engine_script_api_runtime_oninit",
+      "engine_script_api_runtime_onscriptremove",
+      "engine_script_api_runtime_onupdate",
+      "engine_script_api_runtime_preinit"
+    ],
+    "9": [
+      "engine_ui_focus_frames_large_meshes_without_crossing_the_near_plane",
+      "engine_ui_framing_distance",
+      "engine_ui_mesh_bounding_radius",
+      "engine_ui_minimum_camera_distance",
+      "engine_ui_new_entity"
+    ],
+    "10": [
+      "engine_ui_gizmomode",
+      "engine_ui_gizmomode_move",
+      "engine_ui_gizmomode_rotate",
+      "engine_ui_gizmomode_scale",
+      "engine_ui_toolbarstate"
+    ],
+    "11": [
+      "pkg_aghari_engine"
+    ]
+  },
+  "cohesion": {
+    "0": 0.08282828282828283,
+    "1": 0.05858585858585859,
+    "2": 0.09782608695652174,
+    "3": 0.20526315789473684,
+    "4": 0.14736842105263157,
+    "5": 0.45454545454545453,
+    "6": 0.24444444444444444,
+    "7": 0.25,
+    "8": 0.32142857142857145,
+    "9": 0.5,
+    "10": 0.4,
+    "11": 1.0
+  },
+  "gods": [
+    {
+      "id": "engine_script_sceneentity",
+      "label": "SceneEntity",
+      "degree": 26
+    },
+    {
+      "id": "engine_renderer_renderer",
+      "label": "Renderer",
+      "degree": 21
+    },
+    {
+      "id": "engine_renderer_enginecamera",
+      "label": "EngineCamera",
+      "degree": 17
+    },
+    {
+      "id": "engine_script_gameruntime",
+      "label": "GameRuntime",
+      "degree": 17
+    },
+    {
+      "id": "engine_ui_engineui",
+      "label": "EngineUi",
+      "degree": 15
+    },
+    {
+      "id": "engine_ui_uicommand",
+      "label": "UiCommand",
+      "degree": 13
+    },
+    {
+      "id": "engine_ui_project_to_viewport",
+      "label": "project_to_viewport()",
+      "degree": 13
+    },
+    {
+      "id": "engine_ui_show_inspector",
+      "label": "show_inspector()",
+      "degree": 12
+    },
+    {
+      "id": "engine_ui_show_gizmo",
+      "label": "show_gizmo()",
+      "degree": 12
+    },
+    {
+      "id": "engine_script_scenescript",
+      "label": "SceneScript",
+      "degree": 11
+    }
+  ],
+  "surprises": [
+    {
+      "source": "render_items()",
+      "target": "EngineRenderItem",
+      "source_files": [
+        "engine/main.rs",
+        "engine/renderer.rs"
+      ],
+      "confidence": "EXTRACTED",
+      "relation": "references",
+      "why": "bridges separate communities"
+    },
+    {
+      "source": "SceneEntity",
+      "target": "EngineTransform",
+      "source_files": [
+        "engine/script.rs",
+        "engine/renderer.rs"
+      ],
+      "confidence": "EXTRACTED",
+      "relation": "references",
+      "why": "bridges separate communities"
+    },
+    {
+      "source": "validate_transform()",
+      "target": "EngineTransform",
+      "source_files": [
+        "engine/script.rs",
+        "engine/renderer.rs"
+      ],
+      "confidence": "EXTRACTED",
+      "relation": "references",
+      "why": "bridges separate communities"
+    },
+    {
+      "source": "camera_distance()",
+      "target": "EngineCamera",
+      "source_files": [
+        "engine/ui.rs",
+        "engine/renderer.rs"
+      ],
+      "confidence": "EXTRACTED",
+      "relation": "references",
+      "why": "bridges separate communities"
+    },
+    {
+      "source": "EngineUi",
+      "target": "EngineCamera",
+      "source_files": [
+        "engine/ui.rs",
+        "engine/renderer.rs"
+      ],
+      "confidence": "EXTRACTED",
+      "relation": "references",
+      "why": "bridges separate communities"
+    }
+  ],
+  "tokens": {
+    "input": 0,
+    "output": 0
+  }
+}
