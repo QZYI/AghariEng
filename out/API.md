@@ -1,6 +1,6 @@
 # Aghari API
 
-Start with [Ball Funnel](src/game.ts), the [editor guide](README.md) or the [complete signature reference](reference.md).
+Start with the [editor guide](README.md) or the [complete signature reference](reference.md).
 
 The host selects `out/src/game.tsx` at startup if present, otherwise `out/src/game.ts`. Keep a single game entry. Engine imports can span lines. Use static relative imports such as `import { make } from "./actors";` for local TypeScript and TSX modules under the entry directory. Each module runs once per load in a given script context. The watcher includes nested source files. The embedded host has no npm module loader. The editor runs module initialization and constructors in a separate V8 context to inspect properties. Create game objects inside lifecycle hooks.
 
@@ -77,7 +77,7 @@ Material, Animator, Bone, Skeleton, LightKind, HookPolicy, Construct, MeshConstr
 | `ComponentType`, `PropertyValue` | Component name union and field values including scalars, Vector3, Color, construct references, null and scalar arrays. |
 | `RuntimeScriptConstructor`, `EngineClassDecorator`, `EnginePropertyDecorator` | TypeScript helper types for a parameterless script constructor and the two decorator signatures. |
 
-`Debug.HookErrorPolicy` selects `disable` (default), `pause` or `log`. All three log the stack. Set `Scene.Paused` to pause script updates, tasks and physics, or adjust `Scene.TimeScale` (nonnegative, default 1). See [game.ts](src/game.ts) for the attached BallFunnel script.
+`Debug.HookErrorPolicy` selects `disable` (default), `pause` or `log`. All three log the stack. Set `Scene.Paused` to pause script updates, tasks and physics, or adjust `Scene.TimeScale` (nonnegative, default 1).
 
 Property accepts min, max, step, tooltip, group, type and choices. Bare @Property and @Property() infer scalar, Vector3, Color and primitive array types. Specify {type:"entity"} for a nullable Construct, {type:"asset"} for an asset path and {choices:["Low","High"]} for a string enum. @Expose remains a deprecated alias. Declare keys on the EventChannels interface to type On, Once and Emit. Unknown channel names still use the string API.
 
@@ -318,13 +318,12 @@ class HUD extends Runtime {
     const hud = UI.Create("HUD", [
       <UI.UILayout x={24} y={24} gap={12}>
         <UI.VectorShape width={200} height={60} points={[[0,0],[1,0],[0.8,1],[0,1]]}>
-          <UI.ImageMask image="scene/Tide.ahimage" />
-          <UI.TextSpace text="PRISM" color={[255,255,255,255]} />
+          <UI.TextSpace text="Welcome" color={[255,255,255,255]} />
         </UI.VectorShape>
         <UI.Button id="play">Start</UI.Button>
       </UI.UILayout>
     ]);
-    UI.OnClick(hud, "play", () => Scene.Switch("Level 1", { lives: 3 }));
+    UI.OnClick(hud, "play", () => Debug.Log("Start clicked"));
   }
 }
 ```
@@ -631,7 +630,7 @@ Click a WGSL tile to open the file in VS Code. Drag it to a material to assign i
 
 Use a .wgsl file or inline source in a material. Open Material Editor with Ctrl+3. In the inline editor, Check reports WGSL diagnostics. Apply to preview validates the draft and selects it in place of a shader file. Save material commits it. Cancel leaves the currently applied source alone.
 
-A first line of `// @surface` selects the extended mesh hook `fn material_surface(color:vec3f,v:Varyings,n:vec3f,eye:vec3f,t:f32)->vec3f`. The inputs include original local position (v.local), world position (v.world), UV (v.uv), instance index (v.object_id), mapped world normal, direction to the viewer and time. Read the instance through `instances[v.object_id]`. Return linear color before emission, fog and postprocessing. See [Prism.wgsl](assets/Prism.wgsl) and [Prism.mat](assets/Prism.mat). The example assumes a cube spanning −1 to 1 in local coordinates.
+A first line of `// @surface` selects the extended mesh hook `fn material_surface(color:vec3f,v:Varyings,n:vec3f,eye:vec3f,t:f32)->vec3f`. The inputs include original local position (v.local), world position (v.world), UV (v.uv), instance index (v.object_id), mapped world normal, direction to the viewer and time. Read the instance through `instances[v.object_id]`. Return linear color before emission, fog and postprocessing.
 
 The default contract uses the existing material pipeline. A first line of `// @deform` adds a world-position hook for the main, mirror and shadow passes.
 
@@ -658,15 +657,7 @@ Publishing the same name replaces its source. Unassign the shader from all meshe
 
 ### Scripted post-processing
 
-One optional fullscreen shader runs after the 3D viewport has been composited, including materials, particles, sky, anti-aliasing, bloom and color grading. UI and the editor remain sharp. The game script owns the effect. The [Prism Study demo](src/game.ts) attaches ScreenPixels to the camera. Press P in Play to toggle it.
-
-```ts
-import * as Shader from "@engine/shader";
-
-// In a lifecycle method such as OnInit
-const source = Shader.LoadSource("Pixelate.wgsl");
-Shader.SetPostProcess(source, [7, 0, 0, 0]);
-```
+One optional fullscreen shader runs after the 3D viewport has been composited, including materials, particles, sky, anti-aliasing, bloom and color grading. UI and the editor remain sharp. The game script owns the effect.
 
 LoadSource reads a UTF-8 .wgsl file relative to assets (or scene/ for local assets) during Play. SetPostProcess also accepts inline WGSL. The optional four finite numbers default to zeros. Call it again with the same source to update parameters without recompiling. A new source replaces the current effect. Pass null to remove it. Stop or a scene switch clears the effect. A compilation failure is logged and leaves the previous successful shader active.
 
@@ -676,7 +667,7 @@ fn postProcess(uv: vec2f, size: vec2f, time: f32, params: vec4f) -> vec3f {
 }
 ```
 
-UV coordinates run from 0 to 1 from the top left. Size is the viewport in physical pixels, time is renderer time in seconds and the output is linear RGB. Use screenSample(uv) for bilinear sampling or screenLoad(vec2i(x, y)) for exact texels. Both clamp at the edges. See [Pixelate.wgsl](assets/Pixelate.wgsl). To try it from the Play console, run `Shader.SetPostProcess(Shader.LoadSource("Pixelate.wgsl"), [7, 0, 0, 0])`. Run `Shader.SetPostProcess(null)` to clear it.
+UV coordinates run from 0 to 1 from the top left. Size is the viewport in physical pixels, time is renderer time in seconds and the output is linear RGB. Use screenSample(uv) for bilinear sampling or screenLoad(vec2i(x, y)) for exact texels. Both clamp at the edges.
 
 ## Terrain and rendering
 
@@ -729,24 +720,6 @@ mist.Stop(false); // keep existing particles until their lifetime expires
 Initial values and lifetime factors/offsets accept a number, [minimum, maximum] or {curve: [[t, value], ...]} with 2–64 strictly increasing t values in [0,1]. Start curves use normalized emission phase, repeating over the maximum lifetime for unbounded emitters. Lifetime curves use normalized age. Texture, ErosionMap and WarpingMap accept image paths, .ahimage paths or NodeImage graph keys from Publish. Null uses a soft disc or procedural noise. See the [implementation decisions](../DECISIONS.md) for capacity and simulation limits.
 
 ## @engine/audio
-
-```ts
-import * as Audio from "@engine/audio";
-
-@Script
-@Global
-class Ambience extends Runtime {
-  override OnInit() {
-    const wind = Construct.AudioSource("Wind", "scene/wind.ogg");
-    Audio.Play(wind, { looping: true, volume: 0.4, spatial: true, range: 25 });
-    const toggle = Construct.InputBinding("Quiet", ["Key.M"]);
-    toggle.On("pressed", () => {
-      if (wind.AudioSource.paused) Audio.Resume(wind);
-      else Audio.Pause(wind);
-    });
-  }
-}
-```
 
 Import WAV, MP3, Vorbis OGG or FLAC audio. Play accepts an AudioSource construct or an asset key and returns the emitter. Stop ends playback. SetVolume sets gain from 0 to 4, SetPitch sets playback rate from 0.05 to 4. Spatial mode attenuates relative to the active camera or the origin. Listen on the construct for play, pause, resume, stop and ended. Remove transient sources after use. Disabling a branch releases its voices and re-enabling restarts playing clips.
 
