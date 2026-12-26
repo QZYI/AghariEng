@@ -967,8 +967,17 @@ impl View<'_> {
                     egui::Sense::drag(),
                 );
                 if !ui.input(|i| i.pointer.primary_down()) || r.dragged() {
-                    painter.circle_filled(p, 4.5, Color32::WHITE);
-                    painter.circle_stroke(p, 5., Stroke::new(1., Color32::LIGHT_BLUE));
+                    painter.rect_filled(
+                        Rect::from_center_size(p, Vec2::splat(8.)),
+                        1.,
+                        crate::icons::BLUE,
+                    );
+                    painter.rect_stroke(
+                        Rect::from_center_size(p, Vec2::splat(9.)),
+                        1.,
+                        (1., Color32::WHITE),
+                        egui::StrokeKind::Inside,
+                    );
                 }
                 r.on_hover_text(match k {
                     300 => "Rotate about pivot",
@@ -1300,6 +1309,25 @@ impl View<'_> {
             .iter()
             .find(|c| image_container && c.visible && c.kind == "ImageMask")
             .map_or(e.image.as_str(), |c| c.image.as_str());
+        // UVs follow the actual, unrotated curve bounds. Handles can
+        // pull an edge far beyond the element's original layout box.
+        let image_rect = if !key.is_empty()
+            && (!e.points.is_empty() || !e.contours.is_empty() || e.kind == "BooleanGroup")
+        {
+            let mut extent = Rect::NOTHING;
+            for ring in &rings {
+                for &p in *ring {
+                    extent.extend_with(pivot + rot.inverse() * (p - pivot));
+                }
+            }
+            if extent.is_positive() && extent.is_finite() {
+                extent
+            } else {
+                rect
+            }
+        } else {
+            rect
+        };
         let use_blur = e.blur > 0.
             && (!key.is_empty()
                 || !e.fills.is_empty()
@@ -1322,7 +1350,7 @@ impl View<'_> {
                 e,
                 BlurInput {
                     rings: &rings,
-                    rect,
+                    rect: image_rect,
                     pivot,
                     sigma: e.blur * s * 0.5,
                     fill,
@@ -1360,8 +1388,8 @@ impl View<'_> {
             let sample = |p: Pos2| {
                 (
                     if texture.is_some() {
-                        ((pivot + rot.inverse() * (p - pivot) - rect.min)
-                            / rect.size().max(Vec2::splat(0.001)))
+                        ((pivot + rot.inverse() * (p - pivot) - image_rect.min)
+                            / image_rect.size().max(Vec2::splat(0.001)))
                         .to_pos2()
                     } else {
                         egui::epaint::WHITE_UV
@@ -1389,7 +1417,8 @@ impl View<'_> {
             }
             painter.add(mesh);
             if texture.is_some() && e.pixel_pen() {
-                self.images.pixel_outline(&painter, key, e, rect, pivot, s);
+                self.images
+                    .pixel_outline(&painter, key, e, image_rect, pivot, s);
             }
             if !key.is_empty() && texture.is_none() {
                 painter.text(

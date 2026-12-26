@@ -20,11 +20,23 @@ pub(crate) const PARTS: &[(&str, &str)] = &[
 pub(super) struct Core(HashMap<&'static str, String>);
 impl Core {
     pub fn load() -> Result<Self> {
+        if std::env::args().any(|a| a == "--builtin-shaders") {
+            return Ok(Self::default());
+        }
+        Self::project(None)
+    }
+    fn project(candidate: Option<(&str, &str)>) -> Result<Self> {
         let manager = AssetManager::project("")?;
         let mut parts = HashMap::new();
         for &(key, _) in PARTS {
             let path = manager.resolve(&format!("Core/{key}.wgsl"))?;
-            if path.try_exists()? {
+            if let Some((_, source)) = candidate.filter(|(name, _)| *name == key) {
+                parts.insert(key, source.to_owned());
+            } else if path.try_exists()?
+                && !manager
+                    .resolve(&format!("Core/{key}.disabled"))?
+                    .try_exists()?
+            {
                 let code = fs::read_to_string(&path)?;
                 anyhow::ensure!(!code.trim().is_empty(), "Empty override {}", path.display());
                 parts.insert(key, code);
@@ -45,14 +57,42 @@ impl Core {
         )
     }
 }
-pub(crate) fn export(manager: &AssetManager, key: &str) -> Result<String> {
-    use std::io::Write;
-    let (_, source) = PARTS
-        .iter()
-        .find(|p| p.0 == key)
-        .context("Unknown core shader")?;
-    let name = format!("Core/{key}.wgsl");
+pub(crate) fn check(key: &str, source: &str) -> Result<()> {
+    anyhow::ensure!(!source.trim().is_empty(), "Shader source is empty");
+    let core = Core::project(Some((key, source)))?;
+    super::passes::validate_core(&core)
+}
+
+pub(crate) fn save(
+    manager: &AssetManager,
+    key: &str,
+    source: &str,
+    previous: Option<&str>,
+    enable: bool,
+) -> Result<()> {
+    anyhow::ensure!(PARTS.iter().any(|p| p.0 == key), "Unknown shader");
     manager.create_folder("Core")?;
-    fs::File::create_new(manager.resolve(&name)?)?.write_all(source.as_bytes())?;
-    Ok(name)
+    let path = manager.resolve(&format!("Core/{key}.wgsl"))?;
+    let flag = manager.resolve(&format!("Core/{key}.disabled"))?;
+    let disk = if path.try_exists()? {
+        Some(fs::read_to_string(&path)?)
+    } else {
+        None
+    };
+    anyhow::ensure!(
+        disk.as_deref() == previous,
+        "Source changed outside the editor. Reload before saving."
+    );
+    if enable {
+        check(key, source)?;
+        if previous != Some(source) {
+            crate::project::atomic_write(&path, source.as_bytes())?;
+        }
+        if flag.try_exists()? {
+            fs::remove_file(flag)?;
+        }
+    } else {
+        crate::project::atomic_write(&flag, b"Use built-in shader")?;
+    }
+    Ok(())
 }

@@ -280,7 +280,16 @@ pub fn edit(
                 }
             }
         }
-        painter.circle(anchor, 4., Color32::WHITE, (1., blue));
+        painter.circle(
+            anchor,
+            4.5,
+            if tool == Tool::Bend || alt {
+                crate::icons::GOLD
+            } else {
+                crate::icons::TEAL
+            },
+            (1., Color32::BLACK),
+        );
     }
     changed
 }

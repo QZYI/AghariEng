@@ -95,6 +95,11 @@ fn generate(prelude: &str, program: &Program) -> String {
                     )
                 }
                 Noise => "gray(noise(p))",
+                TileNoise => "gray(tile_noise(a.xy,scale,phase))",
+                HeightNormal => &format!(
+                    "vec4f(0.5+0.5*normalize(vec3f(value*({sampler}(fract(uv.xy-vec2f(1,0)/{size}.0)).r-{sampler}(fract(uv.xy+vec2f(1,0)/{size}.0)).r),value*({sampler}(fract(uv.xy-vec2f(0,1)/{size}.0)).r-{sampler}(fract(uv.xy+vec2f(0,1)/{size}.0)).r),1.0)),1.0)",
+                    size = program.size
+                ),
                 Simplex => "gray(0.5+0.5*simplex(p))",
                 Perlin => "gray(0.5+0.7*perlin(p))",
                 Fbm => &format!("gray(fractal(p,0,{},{:?}))", n.octaves, n.persistence),
@@ -145,7 +150,8 @@ fn generate(prelude: &str, program: &Program) -> String {
                     "{sampler}(fract({}.xy))",
                     if b.is_some() { "b" } else { "uv" }
                 ),
-                Blur | GaussianBlur | Sharpen | EdgeDetect | Dilate | Erode => {
+                Blur | GaussianBlur | Sharpen | EdgeDetect | Dilate | Erode | ErodeAlpha
+                | DilateAlpha => {
                     let weight = if n.kind == GaussianBlur {
                         "f32((2-abs(x))*(2-abs(y)))/16.0"
                     } else {
@@ -154,6 +160,8 @@ fn generate(prelude: &str, program: &Program) -> String {
                     let result = match n.kind {
                         Dilate => "hi",
                         Erode => "lo",
+                        ErodeAlpha => "vec4f(center.rgb,lo.a)",
+                        DilateAlpha => "vec4f(center.rgb,hi.a)",
                         Sharpen => "vec4f(2.0*center.rgb-total.rgb,center.a)",
                         EdgeDetect => "vec4f(abs(center.rgb-total.rgb)*4.0,center.a)",
                         _ => "total",
@@ -208,6 +216,13 @@ fn generate(prelude: &str, program: &Program) -> String {
                 Blue => "gray(a.b)",
                 Alpha => "gray(a.a)",
                 Combine => "vec4f(a.x,b.x,t,1)",
+                Screen => "vec4f(1.0-(1.0-a.rgb)*(1.0-b.rgb),a.a)",
+                Overlay => {
+                    "vec4f(select(1.0-2.0*(1.0-a.rgb)*(1.0-b.rgb),2.0*a.rgb*b.rgb,a.rgb<vec3f(0.5)),a.a)"
+                }
+                Over => {
+                    "vec4f((a.rgb*a.a+b.rgb*b.a*(1.0-a.a))/max(1e-6,a.a+b.a*(1.0-a.a)),a.a+b.a*(1.0-a.a))"
+                }
                 Opacity => "vec4f(a.rgb,b.r)",
                 Clamp => "saturate(a)",
             };

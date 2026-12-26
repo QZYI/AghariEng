@@ -33,7 +33,7 @@ pub enum UiCommand {
     OpenRig,
     SelectTerrain(u32),
     DeleteAsset(String),
-    ExportCore(String),
+    RefreshShaders,
     StaticSky(bool),
     ExportBoolean(u32),
     Boolean(crate::csg::Operation, Vec<u32>),
@@ -125,6 +125,11 @@ pub struct ViewportDebugSettings {
     pub show_wireframe: bool,
     pub show_normals: bool,
     pub show_colliders: bool,
+    pub hide_bones: bool,
+    pub scene_bones: bool,
+    pub hide_curves: bool,
+    pub hide_lights: bool,
+    pub hide_cameras: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -194,6 +199,7 @@ pub struct EngineUi {
     pub local: bool,
     pub timeline: crate::motion::Timeline,
     rig: crate::rig::Sheet,
+    shaders: crate::shader_editor::Editor,
     pub studio: crate::studio::Studio,
     context: EguiContext,
     pending_events: Vec<EguiEvent>,
@@ -260,6 +266,15 @@ pub fn workspace_path() -> std::path::PathBuf {
         .join("Aghari/layout.json")
 }
 impl EngineUi {
+    pub fn interacting(&self) -> bool {
+        self.timeline.playing
+            || self.studio.animating()
+            || !self.pressed_keys.is_empty()
+            || self.context.input(|i| i.pointer.any_down())
+    }
+    pub fn profiling(&self) -> bool {
+        self.active_debug_panel == Some(DebugPanel::Profiler)
+    }
     pub fn particle_time(&self, id: u32, time: f32) {
         self.context
             .data_mut(|d| d.insert_temp(egui::Id::unique(("particle_time", id)), time));
@@ -334,6 +349,7 @@ impl EngineUi {
             local: false,
             timeline: Default::default(),
             rig: Default::default(),
+            shaders: Default::default(),
             studio: Default::default(),
             pending_events: Vec::new(),
             modifiers: Modifiers::default(),
@@ -796,6 +812,7 @@ impl EngineUi {
                 show_wireframe: runtime_debug.show_wireframe,
                 show_normals: runtime_debug.show_normals,
                 show_colliders: runtime_debug.show_colliders,
+                ..self.viewport_debug
             };
         }
         if !runtime_debug.enabled {
@@ -962,7 +979,40 @@ impl EngineUi {
                 }
             }
             for entity in preview {
+                if mode == EngineMode::Editor
+                    && !self.assets.editing_material()
+                    && crate::project::visible(entities, entity)
+                    && ((!viewport_debug.hide_lights && entity.components.light.is_some())
+                        || (!viewport_debug.hide_cameras && entity.is_camera))
+                    && let Some((point, _)) =
+                        project_to_viewport(entity.transform.position, camera, panels.viewport)
+                {
+                    let p = context
+                        .layer_painter(egui::LayerId::background())
+                        .with_clip_rect(panels.viewport);
+                    if entity.components.light.is_some() {
+                        p.circle_stroke(point, 5., (1.4, GOLD));
+                        for i in 0..8 {
+                            let d = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+                            p.line_segment([point + d * 7., point + d * 10.], (1., GOLD));
+                        }
+                    } else {
+                        p.rect_stroke(
+                            Rect::from_center_size(point, egui::vec2(16., 11.)),
+                            2.,
+                            (1.5, BLUE),
+                            egui::StrokeKind::Inside,
+                        );
+                        p.circle_stroke(point, 3., (1., BLUE));
+                    }
+                }
                 if entity.components.bone
+                    && if animating {
+                        !viewport_debug.hide_bones
+                    } else {
+                        viewport_debug.scene_bones
+                    }
+                    && !self.assets.editing_material()
                     && mode == EngineMode::Editor
                     && crate::project::visible(entities, entity)
                     && let Some((p, _)) =
@@ -971,6 +1021,8 @@ impl EngineUi {
                     let draw = context
                         .layer_painter(egui::LayerId::background())
                         .with_clip_rect(panels.viewport);
+                    let active = Some(entity.id) == *selected_id;
+                    let tint = if active { GOLD } else { TEAL };
                     if let Some(parent) = preview
                         .iter()
                         .find(|e| Some(e.id) == entity.components.parent && e.components.bone)
@@ -981,13 +1033,15 @@ impl EngineUi {
                         let w = egui::vec2(-d.y, d.x).normalized() * 6.;
                         draw.add(egui::Shape::convex_polygon(
                             vec![q, q + d * 0.25 + w, p, q + d * 0.25 - w],
-                            TEAL.gamma_multiply(0.35),
-                            (1., TEAL),
+                            tint.gamma_multiply(if active { 0.72 } else { 0.35 }),
+                            (if active { 2. } else { 1. }, tint),
                         ));
                     }
-                    draw.circle_filled(p, 4., GOLD);
+                    draw.circle(p, if active { 5. } else { 3. }, tint, (1., theme::INK));
                 }
                 if let Some(curve) = &entity.components.curve
+                    && !viewport_debug.hide_curves
+                    && mode == EngineMode::Editor
                     && crate::project::visible(entities, entity)
                     && !self.assets.editing_material()
                 {
@@ -1026,6 +1080,17 @@ impl EngineUi {
                 &mut commands,
             );
             self.preferences.window(context, &mut reset_layout);
+            if let Some(manager) = manager
+                && mode == EngineMode::Editor
+                && self.preferences.shaders_open
+            {
+                self.shaders.show(
+                    context,
+                    manager,
+                    &mut self.preferences.shaders_open,
+                    &mut commands,
+                );
+            }
             if reset_layout {
                 self.pending_tab = None;
                 dock_layout = DockLayout::default();
@@ -1074,7 +1139,9 @@ impl EngineUi {
             if animating {
                 panel_area(context, "animation-track", track_rect, theme::PANEL, |ui| {
                     ui.horizontal(|ui| {
-                        ui.colored_label(GOLD, "Animation");
+                        icons::mark(ui, Icon::Animation, TEAL);
+                        ui.strong("Animation");
+                        ui.separator();
                         for (m, name) in [
                             (GizmoMode::Move, "Move"),
                             (GizmoMode::Rotate, "Rotate"),
@@ -1086,11 +1153,15 @@ impl EngineUi {
                         if asset_status.contains(".ahmotion") {
                             ui.small(asset_status);
                         }
+                        ui.separator();
                         ui.selectable_value(&mut self.timeline.in_scene, false, "Studio");
                         ui.selectable_value(&mut self.timeline.in_scene, true, "In scene");
-                        if ui.button("Close").clicked() {
-                            self.timeline.open = false;
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Close").clicked() {
+                                self.timeline.open = false;
+                                self.timeline.playing = false;
+                            }
+                        });
                     });
                     if let Some(mut entity) = entities
                         .iter()
@@ -1334,7 +1405,7 @@ impl EngineUi {
                     &mut active_debug_panel,
                     &mut viewport_debug,
                     profiler,
-                    &self.profiler_history,
+                    (&self.profiler_history, runtime_debug),
                 );
             }
             if debug_enabled && !runtime_debug.lines.is_empty() {
@@ -1416,7 +1487,7 @@ impl EngineUi {
                                 && !e.components.folder
                                 && (!animating || e.components.bone || !self.timeline.preview)
                         }),
-                        (gizmo_mode, self.local, mesh_library),
+                        (gizmo_mode, self.local, mesh_library, animating),
                         camera,
                         &mut active_gizmo_axis,
                         &mut commands,
@@ -1510,7 +1581,16 @@ impl EngineUi {
                         })
                         && let Some(UiCommand::UpdateEntity(pose)) = commands.last_mut()
                     {
-                        *pose = self.rig.record(original, pose, self.timeline.time);
+                        if self.rig.ik
+                            && gizmo_mode == GizmoMode::Move
+                            && let Some(batch) =
+                                self.rig
+                                    .record_chain(entities, preview, pose, self.timeline.time)
+                        {
+                            *commands.last_mut().unwrap() = UiCommand::ReplaceScene(batch);
+                        } else {
+                            *pose = self.rig.record(original, pose, self.timeline.time);
+                        }
                         self.timeline.seek(self.timeline.time);
                     } else if self.multiple.len() > 1
                         && commands.len() > before
@@ -1540,6 +1620,7 @@ impl EngineUi {
                             .iter()
                             .filter(|e| {
                                 animating
+                                    && !viewport_debug.hide_bones
                                     && e.components.bone
                                     && crate::rig::skeleton(entities, e.id) == rig_root
                             })
@@ -1770,20 +1851,15 @@ impl EngineUi {
                             {
                                 action = Some(Action::Reset);
                             }
-                        } else if panels.viewport.contains(at) {
-                            if ui
+                        } else if panels.viewport.contains(at)
+                            && ui
                                 .add(
                                     egui::Button::new("Reset view")
                                         .shortcut_text(self.preferences.binding("Home")),
                                 )
                                 .clicked()
-                            {
-                                home = true;
-                            }
-                            ui.checkbox(&mut viewport_debug.show_wireframe, "Wireframe");
-                            ui.checkbox(&mut viewport_debug.show_normals, "Normals");
-                            ui.checkbox(&mut viewport_debug.show_colliders, "Colliders")
-                                .on_hover_text("Outline active physics shapes");
+                        {
+                            home = true;
                         }
                         ui.separator();
                         if !scene_target && !panels.inspector.contains(at) {
@@ -1942,7 +2018,10 @@ impl EngineUi {
                 self.assets.image_menu = None;
                 commands.push(UiCommand::Status(format!("Image error: {e:#}")));
             }
-            if !self.preferences.open && !egui::Popup::is_any_open(context) {
+            if !self.preferences.open
+                && !self.preferences.shaders_open
+                && !egui::Popup::is_any_open(context)
+            {
                 show_resize_handles(context, panels, logical_size, &mut dock_layout);
             }
             show_docking_targets(context, panels, &mut dock_layout);
@@ -2458,7 +2537,7 @@ fn panel_layout(size: [u32; 2], layout: DockLayout) -> PanelRects {
         }
     }
     let toolbar_rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(width, toolbar_height));
-    let debug_panel_top = (viewport_rect.max.y - 230.0).max(viewport_rect.min.y);
+    let debug_panel_top = (viewport_rect.max.y - 360.0).max(viewport_rect.min.y);
     let debug_panel_rect = Rect::from_min_max(
         Pos2::new(viewport_rect.min.x, debug_panel_top),
         viewport_rect.max,
@@ -2660,10 +2739,20 @@ fn show_toolbar(
             }
             if state.debug_enabled {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (icon, label, panel) in [
-                        (Icon::Viewport, "Viewport   Shift+F3", DebugPanel::Viewport),
-                        (Icon::Chart, "Profiler   Shift+F2", DebugPanel::Profiler),
-                    ] {
+                    if ui
+                        .selectable_label(
+                            *state.active_debug_panel == Some(DebugPanel::Viewport),
+                            "View",
+                        )
+                        .on_hover_text("Viewport   Shift+F3")
+                        .clicked()
+                    {
+                        *state.active_debug_panel =
+                            toggle_debug_panel(*state.active_debug_panel, DebugPanel::Viewport);
+                    }
+                    {
+                        let (icon, label, panel) =
+                            (Icon::Chart, "Profiler   Shift+F2", DebugPanel::Profiler);
                         if icons::button(
                             ui,
                             icon,
@@ -3128,13 +3217,13 @@ fn show_debug_panel(
     active_panel: &mut Option<DebugPanel>,
     viewport_debug: &mut ViewportDebugSettings,
     profiler: ProfilerSnapshot,
-    profiler_history: &VecDeque<f64>,
+    (profiler_history, runtime): (&VecDeque<f64>, &RuntimeDebugState),
 ) {
     panel_area(context, "runtime-debug-panel", rect, theme::PANEL, |ui| {
         ui.horizontal(|ui| {
             ui.heading(match panel {
                 DebugPanel::Profiler => "Profiler",
-                DebugPanel::Viewport => "Viewport Settings",
+                DebugPanel::Viewport => "View",
             });
             if ui.small_button("Close").clicked() {
                 *active_panel = None;
@@ -3143,6 +3232,41 @@ fn show_debug_panel(
         ui.separator();
         match panel {
             DebugPanel::Profiler => {
+                let key = ui.scope_id().with("resources");
+                let mut detail = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut detail, false, "Frame");
+                    ui.selectable_value(&mut detail, true, "Resources");
+                });
+                ui.data_mut(|d| d.insert_temp(key, detail));
+                if detail {
+                    let resources = &runtime.resources;
+                    let [used, capacity, allocated] = runtime.heap.map(|n| n as f64 / 1048576.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(TEAL, format!("V8 heap {used:.2} / {capacity:.2} MiB"));
+                        ui.label(format!("Scene buffers {allocated:.2} MiB"));
+                    });
+                    ui.weak("Native CPU · last frame");
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, ms) in [
+                            ("Interface", profiler.ui_ms),
+                            ("Scripts", profiler.script_update_ms),
+                            ("Snapshot", profiler.scene_snapshot_ms),
+                            ("Materials", profiler.material_ms),
+                            ("Render + present", profiler.render_ms),
+                        ] {
+                            ui.monospace(format!("{label} {ms:.3} ms   "));
+                        }
+                    });
+                    ui.separator();
+                    ui.weak("Calls · inclusive milliseconds · script methods and object snapshots");
+                    egui::ScrollArea::both().show_rows(ui, 18., resources.len(), |ui, range| {
+                        for (label, count, total) in &resources[range] {
+                            ui.monospace(format!("{count:6}  {total:8.3} ms   {label}"));
+                        }
+                    });
+                    return;
+                }
                 let fps = if profiler.frame_ms > 0.0 {
                     1000.0 / profiler.frame_ms
                 } else {
@@ -3185,7 +3309,20 @@ fn show_debug_panel(
                 ui.checkbox(&mut viewport_debug.show_normals, "Show normals");
                 ui.checkbox(&mut viewport_debug.show_colliders, "Colliders")
                     .on_hover_text("Outline active physics shapes");
-                ui.small("Normals are visualized using their world-space direction.");
+                ui.separator();
+                ui.strong("Editor guides");
+                ui.checkbox(&mut viewport_debug.scene_bones, "Bones outside animation");
+                for (hide, name) in [
+                    (&mut viewport_debug.hide_curves, "Bézier curves"),
+                    (&mut viewport_debug.hide_bones, "Animation bones"),
+                    (&mut viewport_debug.hide_lights, "Lights"),
+                    (&mut viewport_debug.hide_cameras, "Cameras"),
+                ] {
+                    let mut visible = !*hide;
+                    if ui.checkbox(&mut visible, name).changed() {
+                        *hide = !visible;
+                    }
+                }
             }
         }
     });
@@ -3523,30 +3660,33 @@ fn show_inspector(context: &EguiContext, rect: Rect, state: InspectorState<'_>) 
         });
         ui.separator();
         if assets.terrain_open && mode == EngineMode::Editor {
-            let Some(mut entity) = entities
-                .iter()
-                .find(|e| Some(e.id) == selected_id && e.components.terrain.is_some())
-                .cloned()
-            else {
-                ui.weak("Select a terrain");
-                for e in entities.iter().filter(|e| e.components.terrain.is_some()) {
-                    if ui.button(&e.name).clicked() {
-                        commands.push(UiCommand::SelectTerrain(e.id));
+            egui::ScrollArea::vertical()
+                .id_salt("terrain-properties")
+                .show(ui, |ui| {
+                    let terrain = entities
+                        .iter()
+                        .find(|e| Some(e.id) == selected_id && e.components.terrain.is_some());
+                    assets.terrain_general(ui, terrain.is_none());
+                    ui.separator();
+                    let Some(mut entity) = terrain.cloned() else {
+                        ui.weak("Select a terrain");
+                        for e in entities.iter().filter(|e| e.components.terrain.is_some()) {
+                            if ui.button(&e.name).clicked() {
+                                commands.push(UiCommand::SelectTerrain(e.id));
+                            }
+                        }
+                        return;
+                    };
+                    if entity
+                        .components
+                        .terrain
+                        .as_mut()
+                        .unwrap()
+                        .editor(ui, entity.id, catalog)
+                    {
+                        commands.push(UiCommand::UpdateEntity(entity));
                     }
-                }
-                return;
-            };
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if entity
-                    .components
-                    .terrain
-                    .as_mut()
-                    .unwrap()
-                    .editor(ui, entity.id, catalog)
-                {
-                    commands.push(UiCommand::UpdateEntity(entity));
-                }
-            });
+                });
             return;
         }
         if assets.lighting_open || assets.material_open {
@@ -3568,6 +3708,15 @@ fn show_inspector(context: &EguiContext, rect: Rect, state: InspectorState<'_>) 
                 let name = ui.text_edit_singleline(&mut updated.name);
                 if std::mem::take(rename) {
                     name.request_focus();
+                }
+                if name.has_focus() {
+                    ui.painter().rect_stroke(
+                        name.rect.expand(1.),
+                        4.,
+                        (1.5, TEAL),
+                        egui::StrokeKind::Outside,
+                    );
+                    ui.colored_label(TEAL, "Editing name");
                 }
                 changed |= name.changed();
             });
@@ -4136,7 +4285,7 @@ fn show_gizmo(
     context: &EguiContext,
     viewport: Rect,
     selected: Option<&SceneEntity>,
-    (mode, local, library): (GizmoMode, bool, &HashMap<String, MeshData>),
+    (mode, local, library, posing): (GizmoMode, bool, &HashMap<String, MeshData>, bool),
     camera: EngineCamera,
     active_axis: &mut Option<usize>,
     commands: &mut Vec<UiCommand>,
@@ -4182,7 +4331,8 @@ fn show_gizmo(
     } else {
         1.
     };
-    let world_axis_length = gizmo_axis_world_length(camera, viewport, view_depth) * size;
+    let world_axis_length =
+        gizmo_axis_world_length(camera, viewport, view_depth) * if posing { 0.57 } else { size };
 
     let rotation = if local {
         entity.transform.rotation
@@ -4239,7 +4389,9 @@ fn show_gizmo(
                 *active_axis = pick_gizmo_axis(pointer, center, &ends, &rotation_rings, mode, 11.0);
                 ui.data_mut(|d| d.insert_temp(drag_id, (entity.transform, 0f32)));
             }
-            if let Some(axis) = *active_axis {
+            if let Some(axis) = *active_axis
+                && !posing
+            {
                 let dir = (ends[axis] - center).normalized() * viewport.size().length();
                 painter.line_segment(
                     [center - dir, center + dir],
@@ -4247,6 +4399,28 @@ fn show_gizmo(
                 );
             }
             for axis in 0..3 {
+                if posing {
+                    let stroke = egui::Stroke::new(
+                        if *active_axis == Some(axis) { 2.8 } else { 1.5 },
+                        colors[axis],
+                    );
+                    if mode == GizmoMode::Rotate {
+                        painter.add(egui::Shape::line(rotation_rings[axis].to_vec(), stroke));
+                    } else {
+                        let dir = (ends[axis] - center).normalized();
+                        painter.line_segment([center + dir * 6., ends[axis]], stroke);
+                        if mode == GizmoMode::Scale {
+                            painter.rect_filled(
+                                Rect::from_center_size(ends[axis], Vec2::splat(6.)),
+                                1.,
+                                colors[axis],
+                            );
+                        } else {
+                            painter.circle_filled(ends[axis], 3., colors[axis]);
+                        }
+                    }
+                    continue;
+                }
                 let stroke_width = if *active_axis == Some(axis) { 4.5 } else { 3.0 };
                 match mode {
                     GizmoMode::Move => {
@@ -4328,7 +4502,9 @@ fn show_gizmo(
                     colors[axis],
                 );
             }
-            painter.circle_filled(center, 5.0, Color32::WHITE);
+            if !posing {
+                painter.circle_filled(center, 5.0, Color32::WHITE);
+            }
             if response.dragged_by(egui::PointerButton::Primary) {
                 let (start, mut amount) = ui
                     .data(|d| d.get_temp::<(EngineTransform, f32)>(drag_id))
@@ -5683,11 +5859,14 @@ mod tests {
         editor.studio.edit_canvas(0);
         frame(&mut editor)?;
         frame(&mut editor)?;
-        editor.push_pointer_button(MouseButton::Left, 40., 90., true);
+        editor.click(Pos2::new(54., 68.), false);
+        frame(&mut editor)?;
+        frame(&mut editor)?;
+        editor.push_pointer_button(MouseButton::Left, 51., 138., true);
         frame(&mut editor)?;
         editor
             .pending_events
-            .push(EguiEvent::PointerMoved(Pos2::new(72., 99.)));
+            .push(EguiEvent::PointerMoved(Pos2::new(72., 141.)));
         frame(&mut editor)?;
         editor
             .pending_events
@@ -5713,6 +5892,19 @@ mod tests {
         assert_eq!(
             editor.studio.image.as_ref().unwrap().graph.nodes[1].inputs[0],
             Some(0)
+        );
+        for (x, y, pressed) in [
+            (506., 207., Some(true)),
+            (484., 212., None),
+            (455., 385., None),
+            (455., 385., Some(false)),
+        ] {
+            editor.pointer(Pos2::new(x, y), pressed);
+            frame(&mut editor)?;
+        }
+        assert_eq!(
+            editor.studio.image.as_ref().unwrap().graph.nodes[1].inputs[0],
+            None
         );
         Ok(())
     }

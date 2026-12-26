@@ -2,15 +2,17 @@
 const removals = new Map();
 let activeOwner = null,
   ownedCleanups = new WeakMap();
-function trackCleanup(cancel) {
+// Network jobs and their listeners can outlive a scene with their owners.
+const networkCleanups = new WeakMap();
+function trackCleanup(cancel, registry = ownedCleanups) {
   const owner = activeOwner;
   if (!owner) return cancel;
   if (!owner.Active && entityById.get(owner.Id) !== owner) {
     cancel();
     return () => {};
   }
-  if (!ownedCleanups.has(owner)) ownedCleanups.set(owner, new Set());
-  const set = ownedCleanups.get(owner);
+  if (!registry.has(owner)) registry.set(owner, new Set());
+  const set = registry.get(owner);
   const off = () => {
     set.delete(off);
     cancel();
@@ -19,9 +21,11 @@ function trackCleanup(cancel) {
   return off;
 }
 function releaseOwner(e) {
-  const set = ownedCleanups.get(e);
-  if (set) for (const off of set) off();
-  ownedCleanups.delete(e);
+  for (const registry of [ownedCleanups, networkCleanups]) {
+    const set = registry.get(e);
+    if (set) for (const off of set) off();
+    registry.delete(e);
+  }
 }
 
 function subscribe(map, e, fn) {
@@ -63,6 +67,7 @@ function removeTree(root) {
   scriptInstances = scriptInstances.filter((s) => !removed.has(s.entity));
   for (const { instance } of detached) callScriptHook(instance, "OnScriptRemove");
   for (const e of tree.reverse()) {
+    Scene.Emit('construct:removed', e);
     emit(removals, e, e);
     removals.delete(e);
     observers.delete(e);

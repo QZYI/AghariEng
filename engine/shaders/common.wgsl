@@ -96,7 +96,7 @@ fn density(p:vec3f)->f32{
     let height=smoothstep(-0.08,0.14,p.y)*(1.0-smoothstep(0.38,1.35,p.y));
     return smoothstep(-0.048,0.095,shape+frame.sky.w*0.52-0.828-(1.0-height)*0.36);
 }
-fn cloudscape(ray:vec3f,steps:i32)->vec3f{
+fn cloudscape(ray:vec3f,steps:i32,pixel:vec2f)->vec3f{
     let clear=sky_color(ray);
     if frame.sky.w<=0.0 || ray.y<=-0.02{return clear;}
     // Curve the bottom of the layer away towards the horizon.
@@ -106,13 +106,15 @@ fn cloudscape(ray:vec3f,steps:i32)->vec3f{
     let start=max(2.1,0.36/(ray.y+sqrt(ray.y*ray.y+0.01296)));
     let end=3.38/(ray.y+sqrt(ray.y*ray.y+0.12168));
     // Distant rays traverse more volume. Bound the march interval near the horizon.
-    let samples=max(steps,i32(ceil((end-start)*10.0)));
-    let step_len=max(0.035,(end-start)/f32(samples));
-    let jitter=hash(floor(ray*frame.viewport.z*0.43));
+    // A continuous stride avoids row-wide jumps when the ray length
+    // crosses an integer number of steps. Interleave phases per sky texel.
+    let step_len=clamp((end-start)/f32(steps),0.022,0.048);
+    let samples=i32(ceil(max(0.0,end-start)/step_len));
+    let jitter=fract(52.9829189*fract(dot(floor(pixel),vec2f(0.06711056,0.00583715))));
     var cloud=vec3f(0);
     var trans=1.0;
     for(var i=0;i<samples;i++){
-        let t=start+step_len*(f32(i)+0.41+0.18*jitter);
+        let t=start+step_len*(f32(i)+0.4+0.2*jitter);
         let p=origin+ray*t+vec3f(0,t*t*0.018,0);
         if p.y>1.55 {break;}
         let d=density(p)*smoothstep(2.07,2.52,t);

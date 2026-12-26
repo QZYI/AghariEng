@@ -725,6 +725,7 @@
   }
 
   const Script = (target) => {
+    instrumentScript(target);
     scriptTypes.push(target);
     return target;
   };
@@ -880,11 +881,13 @@
     failure(text) {
       Console.Oneln("Error: " + text);
     },
+    webEvents(json) { Web.__dispatch(JSON.parse(json)); },
     setScene(serializedScene) {
       const scene = JSON.parse(serializedScene);
       if (!Array.isArray(scene)) throw new Error("Editor scene must be an array");
       const keep=new Set(entities.filter(e=>e.Persistent));
       for(const e of keep)for(const child of e.Children)keep.add(child);
+      Web.__sceneUnload(owner=>keep.has(owner));
       for(const e of entities)if(!keep.has(e)){e.Parent=null;entityById.delete(e.Id)}
       for(const e of keep)if(e.Parent&&!keep.has(e.Parent))e.Parent=null;
       entities.length = 0;
@@ -899,12 +902,14 @@
       joints.clear();
       listeners.clear();
       resetServices();
+      ikPasses.clear();
       ownedCleanups = new WeakMap();
       channels = new WeakMap();
       observers.clear();
       debugLines.length=0;audioFades.clear();
       spans.length = 0;
       samples.clear();
+      featureCosts.clear();
       counters.clear();
       actions.clear();
       if(!keep.size){graphs.clear();shaderSources.clear();}
@@ -966,6 +971,7 @@
           let instance;
           try {
             instance = new ScriptType();
+            instrumentScript(ScriptType,instance);
             instance.entity = entity;
             applyProperties(instance, script?.properties);
           } catch (error) {
@@ -983,6 +989,7 @@
           callScriptHook(instance, "OnInit");
         }
       }
+      if (!subset) Scene.Emit("scene:ready",sceneName);
       if (!subset && incoming?.switched) for (const cb of switches) dispatch(cb, incoming.params, sceneName);
     },
 
@@ -1014,8 +1021,11 @@
       }));
     },
 
-    debugState() {
+    debugState(profile) {
+      profiling = !!profile;
       return {
+        resources: profiling ? resourceRows() : [],
+        allocated,
         enabled: Out.EnableRuntimeDebug,
         consoleLines: [...consoleLines],
         lines:debugLines,
@@ -1057,9 +1067,11 @@
       if(paused||timeScale===0)return;
       deltaSeconds*=timeScale;
       uptime += deltaSeconds;
-      updateAudio();
-      runTasks();advanceMotion(deltaSeconds);
-      physicsStep(deltaSeconds);
+      Scene.Emit("frame:begin",deltaSeconds);
+      featureTime("Audio",updateAudio);
+      featureTime("Scheduler",runTasks);
+      featureTime("Animation",advanceMotion,deltaSeconds);
+      featureTime("Physics",physicsStep,deltaSeconds);
       for (const { instance } of scriptInstances) {
         if (
           instance.entity?.Active === false ||
@@ -1083,8 +1095,9 @@
         }
       }
       runHook("OnLateUpdate",deltaSeconds);
-      advanceEmitters(deltaSeconds);
-      pollObservers();
+      featureTime("Particles",advanceEmitters,deltaSeconds);
+      featureTime("Observers",pollObservers);
+      Scene.Emit("frame:end",deltaSeconds);
     },
 
     shutdown() {
@@ -1104,6 +1117,7 @@
       transfers.length = 0;
       snapshotNumber++;
       const items=entities.map(e=>{
+        const start=profiling ? __now() : 0;
         const item=recordOf(e,true);
         // Compare the exact serialized value, including in-place array and vector edits.
         if(e.Instances||e.Terrain){
@@ -1111,6 +1125,10 @@
           if(componentSnapshots.get(e)===value){item.reuse=true;item.components=undefined}
           else componentSnapshots.set(e,value);
         }else componentSnapshots.delete(e);
+        if (profiling) {
+          if (!methodCosts.has(e)) methodCosts.set(e,new Map());
+          recordCost(methodCosts.get(e),'snapshot',start);
+        }
         return item;
       });
       const request = pendingSwitch;
@@ -1227,7 +1245,7 @@
     Transform,
     Shader,
     Material,
-    Audio,Storage,ParticleSystem,OS,ILoveFunStuff,
+    Audio,Storage,ParticleSystem,OS,Web,ILoveFunStuff,
     Vector3,
     Vector2,Color,Quaternion,Mathf,
     Random,

@@ -1,14 +1,13 @@
 {
   "size": 256,
-  "output": 2,
+  "output": 12,
   "nodes": [
     {
       "id": 1,
-      "kind": "Bricks",
-      "scale": 6,
+      "kind": "Green",
       "position": [
-        20,
-        30
+        12,
+        12
       ],
       "inputs": [
         null,
@@ -18,27 +17,179 @@
     },
     {
       "id": 2,
-      "kind": "Ramp",
+      "kind": "Multiply",
+      "position": [
+        218,
+        12
+      ],
       "inputs": [
         1,
         null,
         null
       ],
+      "value": 2
+    },
+    {
+      "id": 3,
+      "kind": "Red",
       "position": [
-        300,
-        30
+        218,
+        210
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "id": 4,
+      "kind": "Combine",
+      "position": [
+        430,
+        12
+      ],
+      "inputs": [
+        3,
+        2,
+        null
+      ]
+    },
+    {
+      "id": 5,
+      "kind": "Bricks",
+      "position": [
+        642,
+        12
+      ],
+      "inputs": [
+        4,
+        null,
+        null
+      ],
+      "scale": 4,
+      "value": 0.29,
+      "stagger": 0.5
+    },
+    {
+      "id": 6,
+      "kind": "GaussianBlur",
+      "position": [
+        854,
+        12
+      ],
+      "inputs": [
+        5,
+        null,
+        null
+      ],
+      "value": 1
+    },
+    {
+      "id": 7,
+      "kind": "TileNoise",
+      "position": [
+        12,
+        410
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 10
+    },
+    {
+      "id": 8,
+      "kind": "TileNoise",
+      "position": [
+        12,
+        601
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 164
+    },
+    {
+      "id": 9,
+      "kind": "Mix",
+      "position": [
+        234,
+        427
+      ],
+      "inputs": [
+        7,
+        8,
+        null
+      ],
+      "value": 0.31,
+      "gain": 1.04,
+      "bias": -0.025
+    },
+    {
+      "id": 10,
+      "kind": "Ramp",
+      "position": [
+        470,
+        448
+      ],
+      "inputs": [
+        9,
+        null,
+        null
       ],
       "color": [
-        0.8,
-        0.72,
-        0.61,
+        0.415,
+        0.17,
+        0.116,
         1
       ],
       "end": [
-        0.64,
-        0.24,
-        0.14,
+        0.788,
+        0.453,
+        0.315,
         1
+      ]
+    },
+    {
+      "id": 11,
+      "kind": "Ramp",
+      "position": [
+        689,
+        420
+      ],
+      "inputs": [
+        8,
+        null,
+        null
+      ],
+      "color": [
+        0.49,
+        0.45,
+        0.405,
+        1
+      ],
+      "end": [
+        0.81,
+        0.778,
+        0.7,
+        1
+      ]
+    },
+    {
+      "id": 12,
+      "kind": "Mix",
+      "position": [
+        1090,
+        182
+      ],
+      "inputs": [
+        11,
+        10,
+        6
       ]
     }
   ]

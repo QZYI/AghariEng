@@ -1,43 +1,100 @@
 {
   "size": 256,
-  "output": 2,
+  "output": 6,
   "nodes": [
     {
       "id": 1,
-      "kind": "FBM",
-      "scale": 32,
+      "kind": "TileNoise",
       "position": [
-        20,
-        30
+        12,
+        12
       ],
       "inputs": [
         null,
         null,
         null
-      ]
+      ],
+      "scale": 6
     },
     {
       "id": 2,
-      "kind": "Ramp",
+      "kind": "TileNoise",
+      "position": [
+        12,
+        211
+      ],
       "inputs": [
-        1,
+        null,
         null,
         null
       ],
+      "scale": 144
+    },
+    {
+      "id": 3,
+      "kind": "Mix",
       "position": [
-        300,
-        30
+        224,
+        38
+      ],
+      "inputs": [
+        1,
+        2,
+        null
+      ],
+      "value": 0.55
+    },
+    {
+      "id": 4,
+      "kind": "Wave",
+      "position": [
+        225,
+        245
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 8,
+      "value": 0.25
+    },
+    {
+      "id": 5,
+      "kind": "Mix",
+      "position": [
+        454,
+        124
+      ],
+      "inputs": [
+        3,
+        4,
+        null
+      ],
+      "value": 0.18
+    },
+    {
+      "id": 6,
+      "kind": "Ramp",
+      "position": [
+        684,
+        42
+      ],
+      "inputs": [
+        5,
+        null,
+        null
       ],
       "color": [
-        0.66,
-        0.47,
-        0.25,
+        0.678,
+        0.505,
+        0.321,
         1
       ],
       "end": [
-        1,
-        0.91,
-        0.69,
+        0.991,
+        0.908,
+        0.724,
         1
       ]
     }

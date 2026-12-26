@@ -1306,6 +1306,38 @@ impl AssetEditor {
         self.rotation[0] += delta.y * 0.01;
         self.rotation[1] += delta.x * 0.01;
     }
+    pub fn terrain_general(&mut self, ui: &mut egui::Ui, expanded: bool) {
+        ui.spacing_mut().slider_width = (ui.available_width() - 105.).clamp(60., 220.);
+        egui::CollapsingHeader::new("General · all terrain")
+            .id_salt(("terrain-general", expanded))
+            .default_open(expanded)
+            .show(ui, |ui| {
+                let l = &mut self.lighting;
+                group(
+                    ui,
+                    "Water",
+                    &mut [
+                        ("Absorption", &mut l.water_absorption, 0., 3.),
+                        ("Reflections", &mut l.reflections, 0., 2.),
+                        ("Wave strength", &mut l.waves, 0., 2.),
+                        ("Caustics", &mut l.caustics, 0., 3.),
+                        ("Foam", &mut l.foam, 0., 2.),
+                    ],
+                );
+                group(
+                    ui,
+                    "Grass",
+                    &mut [
+                        ("Blades per square unit", &mut l.grass_density, 0., 650.),
+                        ("Blade height", &mut l.grass_height, 0., 1.),
+                        ("Wildflowers", &mut l.flowers, 0., 0.3),
+                        ("Render distance", &mut l.grass_render_distance, 0.1, 8.),
+                        ("Ground blend", &mut l.grass_blend, 0., 1.),
+                        ("Blade variation", &mut l.grass_variation, 0., 1.),
+                    ],
+                );
+            });
+    }
     pub fn scene_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -1368,21 +1400,6 @@ impl AssetEditor {
                 });
                 ui.checkbox(&mut l.occlusion, "Occlusion culling");
                 ui.checkbox(&mut l.streaming, "Stream assets");
-                fn group(
-                    ui: &mut egui::Ui,
-                    title: &str,
-                    fields: &mut [(&str, &mut f32, f32, f32)],
-                ) {
-                    ui.separator();
-                    egui::CollapsingHeader::new(egui::RichText::new(title).strong())
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for (name, value, lo, hi) in fields {
-                                ui.label(*name);
-                                ui.add(egui::Slider::new(*value, *lo..=*hi).max_decimals(4));
-                            }
-                        });
-                }
                 group(
                     ui,
                     "Daylight",
@@ -1409,29 +1426,6 @@ impl AssetEditor {
                 );
                 group(
                     ui,
-                    "Water",
-                    &mut [
-                        ("Absorption", &mut l.water_absorption, 0., 3.),
-                        ("Reflections", &mut l.reflections, 0., 2.),
-                        ("Wave strength", &mut l.waves, 0., 2.),
-                        ("Caustics", &mut l.caustics, 0., 3.),
-                        ("Foam", &mut l.foam, 0., 2.),
-                    ],
-                );
-                group(
-                    ui,
-                    "Grass",
-                    &mut [
-                        ("Blades per square unit", &mut l.grass_density, 0., 650.),
-                        ("Blade height", &mut l.grass_height, 0., 1.),
-                        ("Wildflowers", &mut l.flowers, 0., 0.3),
-                        ("Render distance", &mut l.grass_render_distance, 0.1, 8.),
-                        ("Ground blend", &mut l.grass_blend, 0., 1.),
-                        ("Blade variation", &mut l.grass_variation, 0., 1.),
-                    ],
-                );
-                group(
-                    ui,
                     "Color grading",
                     &mut [
                         ("Bloom", &mut l.bloom, 0., 2.),
@@ -1444,6 +1438,18 @@ impl AssetEditor {
                 );
             });
     }
+}
+
+fn group(ui: &mut egui::Ui, title: &str, fields: &mut [(&str, &mut f32, f32, f32)]) {
+    ui.separator();
+    egui::CollapsingHeader::new(egui::RichText::new(title).strong())
+        .default_open(true)
+        .show(ui, |ui| {
+            for (name, value, lo, hi) in fields {
+                ui.label(*name);
+                ui.add(egui::Slider::new(*value, *lo..=*hi).max_decimals(4));
+            }
+        });
 }
 
 #[test]

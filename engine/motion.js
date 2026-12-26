@@ -32,6 +32,17 @@ const UIChannel = enumOf([
   "colorB",
 ]);
 function ease(x, kind) {
+  if (kind?.Bezier) {
+    if (x<=0 || x>=1) return x;
+    const [x1,y1,x2,y2]=kind.Bezier;
+    const cubic=(t,a,b)=>3*(1-t)*t*((1-t)*a+t*b)+t*t*t;
+    let lo=0,hi=1;
+    for(let i=0;i<18;i++) {
+      const t=(lo+hi)/2;
+      if(cubic(t,x1,x2)<x)lo=t; else hi=t;
+    }
+    return cubic((lo+hi)/2,y1,y2);
+  }
   switch (kind) {
     case "In":
       return x * x;
@@ -120,7 +131,9 @@ function prepareClip(input, ui) {
     const time = Math.fround(raw.time);
     if (
       !Object.hasOwn(ui ? UIChannel : Channel, channel) ||
-      !Object.hasOwn(Easing, easing) ||
+      !(typeof easing==="string" && Object.hasOwn(Easing,easing) ||
+        Array.isArray(easing?.Bezier) && easing.Bezier.length===4 &&
+        easing.Bezier.every((v,i)=>Number.isFinite(v) && (i%2 ? v>=-2 && v<=3 : v>=0 && v<=1))) ||
       !Object.hasOwn(Interpolation, interpolation) ||
       ![raw.time, value, incoming, outgoing].every(
         (x) => Number.isFinite(x) && Math.abs(x) <= 1e9,
@@ -133,7 +146,7 @@ function prepareClip(input, ui) {
       channel,
       time,
       value,
-      easing,
+      easing: typeof easing==='string' ? easing : Object.freeze({Bezier:Object.freeze([...easing.Bezier])}),
       interpolation,
       incoming,
       outgoing,
@@ -200,8 +213,8 @@ function rigRoot(target) {
 const clipEnds = new WeakMap();
 function clipEnd(clip) {
   if (clipEnds.has(clip)) return clipEnds.get(clip);
-  const keys = clip.keys?.length ? clip.keys : (clip.events ?? []);
-  const end = keys.reduce((latest, key) => Math.max(latest, key.time), 0);
+  const keys = clip.keys ?? [];
+  const end = (clip.events ?? []).reduce((latest,m)=>Math.max(latest,m.time),keys.reduce((latest,key)=>Math.max(latest,key.time),0));
   if (Object.isFrozen(clip) && Object.isFrozen(keys)) clipEnds.set(clip, end);
   return end;
 }
@@ -344,6 +357,7 @@ function bindMotion(e) {
   if (e.animation) new Animator(e,e.animation,legacyTrack);
   for (const node of e.Canvas?.children ?? []) bindElementMotion(e, node);
 }
+const ikPasses = new Set();
 function advanceMotion(dt) {
   for (const a of [...running]) {
     if (!a.Playing) continue;
@@ -392,6 +406,10 @@ function advanceMotion(dt) {
       if (i < count && a.Clip === clip) fire("loop");
     }
     if (complete && a.Clip === clip) fire("complete");
+  }
+  for(const solve of [...ikPasses]) {
+    try { solve(); }
+    catch (error) { ikPasses.delete(solve); reportScriptError("Animation","IK",error); }
   }
 }
 function channelValue(target, channel) {
@@ -442,6 +460,19 @@ class Skeleton extends Construct {
     const b = new Bone(name, parent);
     b.Position = position;
     return b;
+  }
+  TrackIK(chain,target,{iterations=24,tolerance=0.001}={}) {
+    const bones=[...chain];
+    const solve=()=>{
+      if (!this.IsAlive || bones.some(b=>!b.IsAlive) || (target instanceof Construct && !target.IsAlive)) {
+        ikPasses.delete(solve);
+        return;
+      }
+      if (this.Active) this.SolveIK(bones,target instanceof Construct ? target.Position : target,iterations,tolerance);
+    };
+    solve();
+    ikPasses.add(solve);
+    return trackCleanup(()=>ikPasses.delete(solve));
   }
   SolveIK(chain, target, iterations = 24, tolerance = 0.001) {
     if (

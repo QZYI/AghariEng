@@ -36,6 +36,7 @@ pub enum Ease {
     InOut,
     Sine,
     Back,
+    Bezier([f32; 4]),
 }
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub enum Interpolation {
@@ -93,8 +94,8 @@ impl Clip {
         self.keys
             .iter()
             .map(|k| k.time)
-            .reduce(f32::max)
-            .unwrap_or_else(|| self.events.iter().map(|m| m.time).fold(0., f32::max))
+            .chain(self.events.iter().map(|m| m.time))
+            .fold(0., f32::max)
     }
     pub fn validate_any(&self) -> Result<()> {
         if self
@@ -122,6 +123,13 @@ impl Clip {
         );
         let mut set = std::collections::HashSet::new();
         for k in &self.keys {
+            if let Ease::Bezier([x1, y1, x2, y2]) = k.easing {
+                ensure!(
+                    [x1, x2].iter().all(|v| (0.0..=1.).contains(v))
+                        && [y1, y2].iter().all(|v| (-2.0..=3.).contains(v)),
+                    "Invalid Bézier easing controls"
+                );
+            }
             ensure!(
                 channels.contains(&k.channel.as_str())
                     && (0.0..=self.duration).contains(&k.time)
@@ -157,6 +165,7 @@ impl Clip {
         let dt = b.time - a.time;
         let x = (time - a.time) / dt;
         let t = match a.easing {
+            Ease::Bezier(points) => bezier(x, points),
             Ease::Linear => x,
             Ease::In => x * x,
             Ease::Out => x * (2. - x),
@@ -856,7 +865,7 @@ impl Timeline {
                     ($field:ident,$variants:expr) => {
                         egui::ComboBox::from_id_salt(stringify!($field))
                             .width(74.)
-                            .selected_text(format!("{:?}", k.$field))
+                            .selected_text(format!("{:?}", k.$field).split('(').next().unwrap())
                             .show_ui(ui, |ui| {
                                 for v in $variants {
                                     changed |= ui
@@ -879,6 +888,12 @@ impl Timeline {
                         Ease::Back
                     ]
                 );
+                ui.menu_button("Curve", |ui| {
+                    if let Some(ease) = ease_graph(ui, k.easing) {
+                        k.easing = ease;
+                        changed = true;
+                    }
+                });
                 if has_incoming {
                     changed |= scalar(ui, "In ", &mut k.incoming, angle);
                 }
@@ -1271,4 +1286,95 @@ fn keyed_segments_validate_and_sample() {
     assert_eq!(c.sample("x", 0.9), Some(2.));
     c.keys.push(c.keys[0].clone());
     assert!(c.validate(&HUD).is_err());
+}
+
+fn cubic(t: f32, a: f32, b: f32) -> f32 {
+    3. * (1. - t) * t * ((1. - t) * a + t * b) + t * t * t
+}
+fn bezier(x: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
+    if x <= 0. || x >= 1. {
+        return x;
+    }
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..18 {
+        let t = (lo + hi) * 0.5;
+        if cubic(t, x1, x2) < x {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    cubic((lo + hi) * 0.5, y1, y2)
+}
+pub fn ease_graph(ui: &mut Ui, ease: Ease) -> Option<Ease> {
+    ui.set_min_width(236.);
+    ui.strong("Timing curve");
+    ui.weak("Drag the handles to set acceleration");
+    let mut c = match ease {
+        Ease::Bezier(c) => c,
+        Ease::Linear => [0.33, 0.33, 0.67, 0.67],
+        Ease::In => [0.33, 0., 0.67, 0.33],
+        Ease::Out => [0.33, 0.67, 0.67, 1.],
+        Ease::Back => [0.18, 0.9, 0.45, 1.4],
+        _ => [0.42, 0., 0.58, 1.],
+    };
+    let (r, _) = ui.allocate_exact_size(vec2(236., 166.), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 5., C::from_rgb(10, 26, 34));
+    let g = r.shrink2(vec2(14., 34.));
+    let point = |x: f32, y: f32| pos2(g.left() + x * g.width(), g.bottom() - y * g.height());
+    for i in 0..=4 {
+        let t = i as f32 / 4.;
+        for line in [[point(t, 0.), point(t, 1.)], [point(0., t), point(1., t)]] {
+            p.line_segment(line, (1., C::from_white_alpha(30)));
+        }
+    }
+    let mut changed = false;
+    for i in [0, 2] {
+        let at = point(c[i], c[i + 1]);
+        let hit = ui.interact(
+            egui::Rect::from_center_size(at, vec2(20., 20.)),
+            ui.scope_id().with(("handle", i)),
+            egui::Sense::drag(),
+        );
+        if hit.dragged()
+            && let Some(q) = hit.interact_pointer_pos()
+        {
+            c[i] = ((q.x - g.left()) / g.width()).clamp(0., 1.);
+            c[i + 1] = ((g.bottom() - q.y) / g.height()).clamp(-0.3, 1.3);
+            changed = true;
+        }
+        let t = i as f32 / 2.;
+        p.line_segment([point(t, t), at], (1., GOLD));
+        p.circle_filled(at, 5., GOLD);
+    }
+    p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+        [
+            point(0., 0.),
+            point(c[0], c[1]),
+            point(c[2], c[3]),
+            point(1., 1.),
+        ],
+        false,
+        C::TRANSPARENT,
+        (2., TEAL),
+    ));
+    ui.monospace(format!(
+        "{:.2}  {:.2}  {:.2}  {:.2}",
+        c[0], c[1], c[2], c[3]
+    ));
+    changed.then_some(Ease::Bezier(c))
+}
+
+#[test]
+fn easing_handles_round_trip() -> Result<()> {
+    let mut clip: Clip = serde_json::from_str(
+        r#"{"keys":[{"channel":"x","time":0,"value":0,"easing":{"Bezier":[0.25,0,0.75,1]}},{"channel":"x","time":1,"value":1}]}"#,
+    )?;
+    clip.validate_any()?;
+    assert!((clip.sample("x", 0.5).unwrap() - 0.5).abs() < 0.00001);
+    assert!(clip.sample("x", 0.25).unwrap() < 0.25);
+    clip.keys[0].easing = Ease::Bezier([1.5, 0., 0., 1.]);
+    assert!(clip.validate_any().is_err());
+    Ok(())
 }

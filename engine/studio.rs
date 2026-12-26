@@ -189,6 +189,8 @@ pub struct ImageEditor {
     pan: Vec2,
     selected: u32,
     wire: Option<u32>,
+    dragging_wire: bool,
+    previews: HashMap<u32, egui::TextureHandle>,
     preview: Option<egui::TextureHandle>,
     last: f64,
     paused: bool,
@@ -318,6 +320,8 @@ impl Studio {
             create,
             pan: Vec2::ZERO,
             wire: None,
+            dragging_wire: false,
+            previews: Default::default(),
             preview: None,
             last: -1.,
             paused: false,
@@ -820,33 +824,51 @@ fn edit_canvas(
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
         ui.set_clip_rect(left);
-        ui.colored_label(TEAL, "Elements");
-        egui::ScrollArea::vertical()
-            .id_salt("elements")
-            .max_height(left.height() * 0.43)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for kind in canvas::KINDS {
-                        if matches!(kind, "Divider" | "BooleanGroup") {
-                            continue;
-                        }
-                        let response = tile(
-                            ui,
-                            kind,
-                            match kind {
-                                "Button" | "Progress" => TEAL,
-                                "UILayout" | "ScrollableShape" => GOLD,
-                                "ImageMask" | "EllipseMask" | "VectorMask" | "TextSpace" => PINK,
-                                "SizeConstraint" | "AspectConstraint" => GOLD,
-                                _ => BLUE,
-                            },
-                        );
-                        response.dnd_set_drag_payload(kind.to_string());
-                        if response.clicked() {
-                            add = Some((kind.to_string(), None));
-                        }
-                    }
-                });
+        egui::containers::menu::MenuButton::new("+  Element library")
+            .config(
+                egui::containers::menu::MenuConfig::default()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            )
+            .ui(ui, |ui| {
+                ui.set_width(310.);
+                let id = ui.scope_id().with("element-filter");
+                let mut search = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+                ui.add(
+                    egui::TextEdit::singleline(&mut search)
+                        .hint_text("Search elements")
+                        .desired_width(295.),
+                );
+                ui.data_mut(|d| d.insert_temp(id, search.clone()));
+                egui::ScrollArea::vertical()
+                    .max_height(380.)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for kind in canvas::KINDS {
+                                if matches!(kind, "Divider" | "BooleanGroup")
+                                    || !kind.to_lowercase().contains(&search.to_lowercase())
+                                {
+                                    continue;
+                                }
+                                let response = tile(
+                                    ui,
+                                    kind,
+                                    match kind {
+                                        "Button" | "Progress" => TEAL,
+                                        "UILayout" | "ScrollableShape" => GOLD,
+                                        "ImageMask" | "EllipseMask" | "VectorMask"
+                                        | "TextSpace" => PINK,
+                                        "SizeConstraint" | "AspectConstraint" => GOLD,
+                                        _ => BLUE,
+                                    },
+                                );
+                                response.dnd_set_drag_payload(kind.to_string());
+                                if response.clicked() {
+                                    add = Some((kind.to_string(), None));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
             });
         ui.separator();
         ui.colored_label(GOLD, "Layers");
@@ -1676,9 +1698,10 @@ fn accent(k: Kind) -> C {
         Image | UV | Color | Value | Time => GOLD,
         Simplex | Perlin | Voronoi | Fbm | Turbulence | RidgedNoise | CurlNoise | Polar | Twirl
         | Mirror | Repeat | Kaleidoscope | Bricks | Hexagon | Tiles | Stripes | Weave | Noise
-        | Cells | Wave | Rings | Checker | Circle | Square | Gradient => TEAL,
+        | TileNoise | Cells | Wave | Rings | Checker | Circle | Square | Gradient => TEAL,
         Sample | Flow | Distort | Blur | GaussianBlur | Sharpen | EdgeDetect | Dilate | Erode
-        | Remap | Switch | Ramp | Mix | Combine | Opacity | Transform => PINK,
+        | ErodeAlpha | DilateAlpha | HeightNormal | Over | Screen | Overlay | Remap | Switch
+        | Ramp | Mix | Combine | Opacity | Transform => PINK,
         _ => BLUE,
     }
 }
@@ -1890,6 +1913,9 @@ impl ImageEditor {
                             | EdgeDetect
                             | Dilate
                             | Erode
+                            | ErodeAlpha
+                            | DilateAlpha
+                            | HeightNormal
                             | Bricks
                             | Hexagon
                             | Tiles
@@ -1928,6 +1954,7 @@ impl ImageEditor {
                             | Weave
                             | Posterize
                             | Noise
+                            | TileNoise
                             | Cells
                             | Checker
                             | Wave
@@ -1958,6 +1985,7 @@ impl ImageEditor {
                             | HueShift
                             | Flow
                             | Noise
+                            | TileNoise
                             | Cells
                             | Checker
                             | Wave
@@ -1992,6 +2020,7 @@ impl ImageEditor {
                         Image
                             | Transform
                             | Noise
+                            | TileNoise
                             | Fbm
                             | Turbulence
                             | RidgedNoise
@@ -2022,7 +2051,7 @@ impl ImageEditor {
                     field(ui, "Bias", &mut n.bias);
                 }
                 ui.separator();
-                ui.label("Connect an output to an input. Right-click an input to unlink.");
+                ui.label("Hold P for previews · Drag an input to rewire · Right-click to unlink");
                 ui.weak("Drag to select · Middle drag to pan");
             });
         });
@@ -2083,14 +2112,24 @@ impl ImageEditor {
                 cable(out(n), cursor, accent(n.kind));
             }
         }
+        let peek = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_down(egui::Key::P));
+        if !peek {
+            self.previews.clear();
+        }
+        let mut budget = 3;
         let mut connection = None;
         let mut socket_click = false;
         let mut drag = None;
         let mut select = None;
+        let preview_graph = peek.then(|| self.graph.clone());
         for n in &mut self.graph.nodes {
             let id = ui.scope_id().with(("node", n.id));
             let color = accent(n.kind);
-            let r = Rect::from_min_size(top(n), vec2(172., 46. + 26. * n.ports().len() as f32) * z);
+            let footer = 42. + 26. * n.ports().len() as f32;
+            let r = Rect::from_min_size(
+                top(n),
+                vec2(172., footer + if peek { 117. } else { 38. }) * z,
+            );
             if !r.intersects(work) {
                 continue;
             }
@@ -2146,6 +2185,126 @@ impl ImageEditor {
                     C::WHITE,
                 );
             }
+            let text = p.with_clip_rect(r.shrink(3.).intersect(work));
+            if matches!(n.kind, Kind::Color | Kind::Ramp) {
+                for i in 0..24 {
+                    let rgba: [u8; 4] = std::array::from_fn(|k| {
+                        let t = if n.kind == Kind::Ramp {
+                            i as f32 / 23.
+                        } else {
+                            0.
+                        };
+                        ((n.color[k] * (1. - t) + n.end[k] * t).clamp(0., 1.) * 255.) as u8
+                    });
+                    text.rect_filled(
+                        Rect::from_min_size(
+                            r.min + vec2(10. + i as f32 * 6.2, footer) * z,
+                            vec2(6.6, 11.) * z,
+                        ),
+                        0.,
+                        C::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
+                    );
+                }
+            } else {
+                let detail = match n.kind {
+                    Kind::Image => n.image.rsplit('/').next().unwrap_or("").to_string(),
+                    Kind::Swizzle => n.channels().to_owned(),
+                    Kind::Fbm | Kind::Turbulence | Kind::RidgedNoise => format!(
+                        "Scale {:.1} · {} oct · {:.2}",
+                        n.scale, n.octaves, n.persistence
+                    ),
+                    Kind::Voronoi | Kind::Cells => {
+                        format!("Scale {:.1}   Jitter {:.2}", n.scale, n.jitter)
+                    }
+                    Kind::Circle | Kind::Square => {
+                        format!("Size {:.2}   Feather {:.2}", n.value, n.feather)
+                    }
+                    Kind::Bricks => format!(
+                        "Scale {:.1}  Joint {:.2}  Shift {:.2}",
+                        n.scale, n.value, n.stagger
+                    ),
+                    Kind::HeightNormal => format!("Strength {:.2}", n.value),
+                    Kind::Blur
+                    | Kind::GaussianBlur
+                    | Kind::Erode
+                    | Kind::Dilate
+                    | Kind::ErodeAlpha
+                    | Kind::DilateAlpha => format!("Radius {:.0} px", n.value.round().max(1.)),
+                    Kind::Mix | Kind::Switch => {
+                        if n.inputs[2].is_some() {
+                            "Linked factor".into()
+                        } else {
+                            format!("Factor {:.2}", n.value)
+                        }
+                    }
+                    Kind::Noise
+                    | Kind::TileNoise
+                    | Kind::Perlin
+                    | Kind::Simplex
+                    | Kind::Rings
+                    | Kind::Checker => format!("Scale {:.2}   Speed {:.2}", n.scale, n.speed),
+                    Kind::Value | Kind::Time => {
+                        format!("Value {:.2}   Speed {:.2}", n.value, n.speed)
+                    }
+                    Kind::Transform
+                    | Kind::Wave
+                    | Kind::Stripes
+                    | Kind::Twirl
+                    | Kind::Sine
+                    | Kind::Tiles
+                    | Kind::Weave
+                    | Kind::Hexagon => format!("Value {:.2}   Scale {:.2}", n.value, n.scale),
+                    _ if n.ports().len() == 2 && n.inputs[1].is_none() => {
+                        format!("B   {:.2}", n.value)
+                    }
+                    _ => format!("Offset {:.2}, {:.2}", n.offset[0], n.offset[1]),
+                };
+                text.text(
+                    r.min + vec2(10., footer) * z,
+                    Align2::LEFT_TOP,
+                    detail,
+                    FontId::proportional(11. * z),
+                    C::LIGHT_GRAY,
+                );
+            }
+            text.text(
+                r.min + vec2(10., footer + 15.) * z,
+                Align2::LEFT_TOP,
+                format!("Gain {:.2}   Bias {:.2}", n.gain, n.bias),
+                FontId::proportional(11. * z),
+                C::LIGHT_GRAY,
+            );
+            if let Some(graph) = &preview_graph {
+                if budget > 0 && !self.previews.contains_key(&n.id) {
+                    let mut graph = graph.clone();
+                    graph.output = n.id;
+                    if let Ok(program) = graph.compile(frame.assets) {
+                        let image = program.render(time as f32, 48);
+                        let data =
+                            egui::ColorImage::from_rgba_unmultiplied([48, 48], image.as_raw());
+                        self.previews.insert(
+                            n.id,
+                            ui.ctx().load_texture(
+                                format!("node-{}", n.id),
+                                data,
+                                Default::default(),
+                            ),
+                        );
+                        budget -= 1;
+                    }
+                }
+                if let Some(tex) = self.previews.get(&n.id) {
+                    p.image(
+                        tex.id(),
+                        Rect::from_min_size(
+                            r.min + vec2(48., footer + 34.) * z,
+                            Vec2::splat(76. * z),
+                        ),
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        C::WHITE,
+                    );
+                }
+            }
             let socket = |at: Pos2, i: usize, fill: C| {
                 p.circle_filled(at, 7. * z, INK);
                 p.circle_stroke(at, 6. * z, Stroke::new(2., fill));
@@ -2160,6 +2319,7 @@ impl ImageEditor {
             let source = socket(out(n), 4, color);
             if source.clicked() || source.drag_started() {
                 self.wire = Some(n.id);
+                self.dragging_wire = source.drag_started();
                 self.selected = n.id;
             }
             for (i, label) in n.ports().iter().enumerate() {
@@ -2172,6 +2332,10 @@ impl ImageEditor {
                     C::WHITE,
                 );
                 let response = socket(at, i, if n.inputs[i].is_some() { TEAL } else { C::GRAY });
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    self.wire = n.inputs[i].take();
+                    self.dragging_wire = self.wire.is_some();
+                }
                 if response.secondary_clicked() {
                     socket_click = true;
                     n.inputs[i] = None;
@@ -2225,6 +2389,10 @@ impl ImageEditor {
             self.selection
                 .execute(&mut self.graph, &mut self.selected, action, at);
         }
+        if self.dragging_wire && ui.input(|i| i.pointer.primary_released()) {
+            self.dragging_wire = false;
+            self.wire = None;
+        }
         if let Some((id, i, from)) = connection {
             let n = self.graph.nodes.iter_mut().find(|n| n.id == id).unwrap();
             n.inputs[i] = Some(from);
@@ -2236,6 +2404,7 @@ impl ImageEditor {
         }
         let changed = self.graph != old;
         if changed || self.last < 0. {
+            self.previews.clear();
             if changed && self.last >= 0. {
                 let moving = ui.input(|i| i.pointer.primary_down());
                 if !moving || !self.dragging {

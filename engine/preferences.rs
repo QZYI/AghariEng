@@ -39,6 +39,8 @@ pub struct Preferences {
     #[serde(skip)]
     pub open: bool,
     #[serde(skip)]
+    pub shaders_open: bool,
+    #[serde(skip)]
     contexts_open: bool,
     #[serde(skip)]
     query: String,
@@ -80,6 +82,7 @@ impl Default for Preferences {
             capture: None,
             conflict: String::new(),
             open: false,
+            shaders_open: false,
             contexts_open: false,
             query: String::new(),
             dirty_style: true,
@@ -215,23 +218,10 @@ impl Preferences {
             icons::mark(ui, Icon::Folder, GOLD);
             ui.strong(if scene.is_empty() { "Untitled" } else { scene });
         });
-        ui.menu_button("Project shaders", |ui| {
-            ui.weak("Sky for every scene");
-            if ui.button("Static sky · disable clouds").clicked() {
-                commands.push(UiCommand::StaticSky(true));
-            }
-            if ui.button("Use scene clouds").clicked() {
-                commands.push(UiCommand::StaticSky(false));
-            }
-            ui.separator();
-            ui.label("Create override in assets/Core");
-            ui.weak("Edit WGSL and restart to apply");
-            for &(key, _) in crate::renderer::core::PARTS {
-                if ui.button(key).clicked() {
-                    commands.push(UiCommand::ExportCore(key.into()));
-                }
-            }
-        });
+        if ui.button("Project shaders…").clicked() {
+            self.shaders_open = true;
+            ui.close();
+        }
         ui.add(egui::TextEdit::singleline(input).hint_text("Scene name"));
         ui.horizontal(|ui| {
             if ui

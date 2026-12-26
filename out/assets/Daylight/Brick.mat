@@ -1,6 +1,8 @@
 {
-  "roughness": 0.87,
+  "roughness": 0.86,
   "maps": {
-    "ColorMap": "Daylight/Brick.ahimage"
-  }
+    "ColorMap": "Daylight/Brick.ahimage",
+    "NormalMap": "Daylight/BrickNormal.ahimage"
+  },
+  "filter": "Trilinear"
 }

@@ -17,6 +17,7 @@ mod project;
 mod renderer;
 mod rig;
 mod script;
+mod shader_editor;
 mod studio;
 mod terrain;
 mod terrain_noise;
@@ -24,6 +25,7 @@ mod terrain_weights;
 mod thumbnails;
 mod ui;
 mod ui_assets;
+mod web;
 
 use anyhow::{Context, Result};
 use assets::AssetManager;
@@ -318,7 +320,7 @@ fn main() -> Result<()> {
         let pixels_per_point = window.pixel_density();
         let runtime_debug = if mode == EngineMode::Playing {
             game.as_mut()
-                .map(GameRuntime::debug_state)
+                .map(|runtime| runtime.profile_state(editor_ui.profiling()))
                 .transpose()?
                 .unwrap_or_default()
         } else {
@@ -732,14 +734,9 @@ fn main() -> Result<()> {
                         }
                     };
                 }
-                UiCommand::ExportCore(key) if mode == EngineMode::Editor => {
-                    asset_status = match renderer::core::export(&asset_manager, &key) {
-                        Ok(path) => {
-                            asset_catalog = asset_manager.catalog()?;
-                            format!("Edit {path} and restart to apply")
-                        }
-                        Err(e) => format!("Override not created: {e}"),
-                    };
+                UiCommand::RefreshShaders if mode == EngineMode::Editor => {
+                    asset_catalog = asset_manager.catalog()?;
+                    asset_status = "Project shaders updated · restart to rebuild pipelines".into();
                 }
                 UiCommand::StaticSky(value) if mode == EngineMode::Editor => {
                     let result = (|| -> Result<()> {
@@ -1218,23 +1215,22 @@ fn main() -> Result<()> {
         profiler.entities = entities.len();
         profiler.mesh_draws = renderer.mesh_draws;
         profiler.particle_slots = renderer.particle_slots();
-        profiler.frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
+        profiler.frame_ms = frame_started.elapsed().as_secs_f64() * 1000.;
         if let Some(agent) = &mut session {
             agent.finish(profiler, presented);
             if agent.quit {
                 running = false;
             }
         } else if game.is_none() {
-            let hz = if !window.has_input_focus() {
-                12.
-            } else if last_input.elapsed() > Duration::from_secs(2) && !editor_ui.timeline.playing {
-                30.
-            } else {
-                60.
-            };
-            std::thread::sleep(
-                Duration::from_secs_f64(1. / hz).saturating_sub(frame_started.elapsed()),
-            );
+            // Keep active navigation on the same presentation path as Play.
+            let idle = last_input.elapsed() > Duration::from_secs(2) && !editor_ui.interacting();
+            if !window.has_input_focus() || idle {
+                let hz = if window.has_input_focus() { 30. } else { 12. };
+                std::thread::sleep(
+                    Duration::from_secs_f64(1. / hz).saturating_sub(frame_started.elapsed()),
+                );
+            }
+            profiler.frame_ms = frame_started.elapsed().as_secs_f64() * 1000.;
         }
     }
 

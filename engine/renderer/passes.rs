@@ -1370,6 +1370,41 @@ fn material_group(
     Ok((group(device, layout, bindings), buffer))
 }
 
+pub(super) fn validate_core(core: &Core) -> Result<()> {
+    let sources = |c: &Core| {
+        [
+            ("Surface", compose_mesh(c, DEFAULT_HOOK)),
+            (
+                "Atmosphere",
+                format!(
+                    "{}\n{}\n{}",
+                    c.get("common"),
+                    c.get("fullscreen"),
+                    c.get("post")
+                ),
+            ),
+            ("Screen", compose_screen(c, SCALE_SCREEN)),
+            (
+                "Particles",
+                format!("{}\n{}", c.get("common"), c.get("particles")),
+            ),
+            ("Resolve", c.get("resolve").to_owned()),
+            ("NodeImage", format!("{}\n{}", c.get("graph"), c.get("mip"))),
+        ]
+    };
+    for ((label, source), (_, standard)) in sources(core).into_iter().zip(sources(&Core::default()))
+    {
+        let entries = validate_shader(&source).context(label)?;
+        for required in validate_shader(&standard)? {
+            anyhow::ensure!(
+                entries.contains(&required),
+                "{label} needs entry point {required}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1383,6 +1418,7 @@ mod tests {
     }
     #[test]
     fn validate_lighting_programs() -> Result<()> {
+        validate_core(&Core::default())?;
         validate_shader(include_str!("../shaders/resolve.wgsl"))?;
         validate_shader(&mesh_shader(DEFAULT_HOOK))?;
         check_material_source(include_str!("../../out/assets/Daylight/Glass.wgsl"))?;

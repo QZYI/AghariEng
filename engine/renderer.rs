@@ -650,6 +650,7 @@ impl Renderer {
                         mesh,
                         item.transform,
                         lighting.grass_density,
+                        lighting.grass_render_distance,
                         self.camera.position,
                     );
                     if !self

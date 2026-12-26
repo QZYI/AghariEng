@@ -36,6 +36,7 @@ Use named constants for fixed choices. Literal values remain compatible with sav
 | `@engine/geometry` | Primitive, Mesh | Geometry |
 | `@engine/builtin/scheduler` | Sleep, Await, Delay, Defer, Every | Schedule |
 | `@engine/os` | GetInfo, GetWindowInfo, DateTime, UnixTime, MonotonicTime, SetFullscreen, SetWindowSize, SetWindowTitle, CopyText | OS |
+| `@engine/web` | Request, Socket, OpenURL | Web |
 | `@engine/ILoveFunStuff` | Spirograph, Confetti, Scramble | ILoveFunStuff |
 | `@engine/storage` | Get, Set, Remove | Storage |
 | `@engine/builtin/input` | Bind, BindAxis, Rebind, SetCursor, Rumble, IsDown, WasPressed, WasReleased, Axis, OnEvent, Gamepads, Pointer, Delta, Scroll, Text, Touches | Input |
@@ -143,7 +144,7 @@ Import Geometry with `import * as Geometry from "@engine/geometry";` in game scr
 
 - `Construct.BillboardCanvas(name?, children?, width?, height?)` creates a screen-facing canvas centered at the projected world position in Play. Its default size is 200 × 60 logical pixels. Scale.X controls uniform magnification. Canvas buttons and handlers work as on a HUD.
 - `Construct.Decal(name?, material?)` projects along local −Y onto the parent and nearby receivers. Set scale X/Z for half extents and ProjectionBox fields depth (0.2 around origin), distance (1 beyond the box), angle_fade (0.45 normal cosine), opacity (1), and mask (all 32 Layer bits by default). Rotate and scale it to fit a flat surface. Supply a Standard .mat or .ahimage key. A depth bias resolves coplanar overlap. Combined color and albedo alpha multiplies opacity. Decals cast no shadow.
-- `curve.SampleProgress(fraction)` returns a world position by distance along the transformed curve. `curve.Curve.SampleProgress(fraction)` measures and returns local coordinates. Fractions clamp to 0–1. Sampling rebuilds a 192-segment length table for smooth paths to account for edits and non-uniform scale. Use `Sample(value)` for the original parameter range.
+- `curve.SampleProgress(fraction)` returns a world-space `Vector3` by distance along the transformed curve. `curve.Curve.SampleProgress(fraction)` measures and returns local coordinates. Fractions clamp to 0–1. Sampling rebuilds a 192-segment length table for smooth paths to account for edits and non-uniform scale. Use `Sample(value)` for the original parameter range.
 - `Construct.CircularCurve(name?, radius = 2, range?)` starts in the XZ plane. The first three points are the center and two axis endpoints. Edit the axes to tilt or stretch the circle. `Construct.PolylineCurve(name?, points?, range?)` joins four points with three line segments. Both expose the same sampling calls as Bézier paths.
 - `Construct.BezierCurve(name?, points?, range?)` creates a cubic path with four local XYZ triples. Select it in Explorer, then drag the handles parallel to the view plane or edit XYZ in the Inspector. The parameter range defaults to [0, 1] and must increase. Samples clamp to the endpoints. The path and billboard are viewport overlays without depth occlusion.
 
@@ -216,7 +217,7 @@ Create and save both named scenes first. The script runs globally through its ex
 
 ### Events and search
 
-Scene and each construct have independent event channels. `On<T>(channel, fn)` and `Once<T>(channel, fn)` return unsubscribe functions. `Emit(channel, payload?)` dispatches synchronously in registration order. A once listener detaches before its callback runs. `entity.Observe("Transform.WorldPosition", (value, previous) => ...)` samples a field or dotted path after each update. Several writes within the frame produce one callback. For mutable objects use a path to the specific value of interest.
+Scene and each construct have independent event channels. `On<T>(channel, fn)` and `Once<T>(channel, fn)` return unsubscribe functions. `Emit(channel, payload?)` dispatches synchronously in descending priority, preserving registration order at equal priority. See [event routing](#event-routing) for filters, bubbling and broadcasts. A once listener detaches before its callback runs. `entity.Observe("Transform.WorldPosition", (value, previous) => ...)` samples a field or dotted path after each update. Several writes within the frame produce one callback. For mutable objects use a path to the specific value of interest.
 
 | Scene or construct method | Result |
 |---|---|
@@ -246,6 +247,10 @@ data.FromLocal.Remove("checkpoint");
 The engine writes JSON to `out/.aghari-data.json` atomically, up to 8 MiB for the project. Set writes immediately, so Stop preserves progress. Reads return copies from a per-runtime cache. Writes refresh from disk before committing and replace the cache after success. The global bucket spans scenes. The local bucket follows the active scene name, including after Scene.Switch. Additive content shares the active scene. Save As uses the new name. Untitled scenes share the empty name. Use these stores for occasional saves. The earlier Storage module retains its existing file.
 
 ## @engine/animation
+
+Key easing accepts presets or a cubic Bézier object such as `{Bezier:[0.22,0.1,0.3,1]}`. Handles are normalized time and progress pairs. The two time values must fall in [0,1] and progress in [-2,3]. Easing applies to the segment leaving a key. The rig and scalar editors share this format.
+
+Use **IK** in the rig toolbar to set chain length, iterations and tolerance. Moving a bone with the translation gizmo bakes a pose on its ancestor chain. In Play, `Skeleton.TrackIK` installs a scene-local solver. It accepts a construct or a world-space point and returns a disconnect function. Set up tracking again when switching scenes.
 
 Select a Skeleton or one of its Bones and press **Ctrl+4**. Each bone gets a pose row. Select a row and use the viewport move, rotate and scale gizmos to record transforms. Press **I** to key a pose, **M** to add an event or open **Events** to name and retime it. Drag the playhead to scrub, drag empty track space to box-select, then drag selected diamonds to retime. **Studio** isolates its subtree on a dark stage. **In scene** keeps surrounding objects visible. Press **F** to frame the selection. For a canvas layer, open its canvas and choose **Motion**.
 
@@ -304,6 +309,11 @@ const shoulder = rig.AddBone("Shoulder");
 const elbow = rig.AddBone("Elbow", shoulder, [1, 0, 0]);
 const hand = rig.AddBone("Hand", elbow, [2, 0, 0]);
 const error = rig.SolveIK([shoulder, elbow, hand], [1, 1, 0]);
+// Follow a moving construct or a fixed target after sampling animation each frame.
+const stopTracking = rig.TrackIK([shoulder, elbow, hand], [1, 1, 0], {
+  iterations: 32, tolerance: 0.001
+});
+stopTracking(); // release the constraint
 ```
 
 Create a spatial Animator on a Bone beneath a Skeleton. The editor’s Animator command opens the selected rig. Rigid children follow bones directly. For a weighted mesh, import a .blend file with Blender installed, then use **Insert animated rig** on its GLB. The importer samples the first glTF animation, reads JOINTS_0 and WEIGHTS_0, and applies CPU skinning during preview and Play. Use unique joint names. Physics and picking retain the original geometry.
@@ -518,7 +528,7 @@ Mesh.SetVertices takes a Float32Array with exactly three floats per existing ver
 
 ## @engine/nodeImage
 
-Right-click Asset Manager and choose **New Node Image**. Right-click a PNG, JPEG or graph for **Open in node editor**. Raster sources open in a new graph and remain intact. Add nodes, drag or click between sockets, right-click inputs to disconnect, and choose **Set output** on the desired result. Drag the grid to pan and wheel to zoom. Save the .ahimage, then drop it on a mesh to create a material. Use it in any material map or an ImageMask.
+Right-click Asset Manager and choose **New Node Image**. Right-click a PNG, JPEG or graph for **Open in node editor**. Raster sources open in a new graph and remain intact. Add nodes, drag or click between sockets, drag connected inputs to disconnect or rewire, hold P for per-node snapshots, and choose **Set output** on the desired result. Drag the grid to pan and wheel to zoom. Save the .ahimage, then drop it on a mesh to create a material. Use it in any material map or an ImageMask.
 
 ```ts
 import { Graph, Kind } from "@engine/nodeImage";
@@ -555,6 +565,10 @@ The editor and scripting API share the following node types. Every socket carrie
 
 | Kind | Inputs and operation |
 |---|---|
+| TileNoise | Seamless noise across UV boundaries. Scale rounds to a positive integer period. |
+| HeightNormal | Wraparound central differences on the red channel. Value controls the tangent-space normal strength. |
+| ErodeAlpha, DilateAlpha | Minimum or maximum neighborhood alpha, keeping center RGB. Value sets the sample spacing in pixels. |
+| Over, Screen, Overlay | Straight-alpha A over B, screen or overlay. Screen and overlay retain A's alpha. |
 | UV, Time | Source coordinates and elapsed animation time. Time uses speed or 1. |
 | Color, Value | Constant RGBA and scalar plus animated phase. |
 | Image | Sample a repeating raster at UV with horizontal phase. |
@@ -593,7 +607,7 @@ Use `NodeImage.Port` for named inputs. OffsetX and OffsetY map to the spaced soc
 
 ### Project shader overrides
 
-**File → Project shaders** creates a copy of the selected WGSL part under `out/assets/Core/<part>.wgsl` without overwriting existing files. The renderer reads these files on startup. Keep the entry points, resource groups and vertex formats compatible. Move the override out of Core to restore the engine version. Shader errors can prevent startup. The static sky option writes `Core/static-sky.flag` and turns off cloud ray marching immediately across scenes. It retains the sky gradient and sun.
+**File → Project shaders** opens the project-wide WGSL editor. Choose a part to inspect its built-in source or edit its override. Validate checks the assembled programs and required entry points. Save checks for conflicts with external edits and writes `out/assets/Core/<part>.wgsl`. Disable retains the source and marks it inactive with `<part>.disabled`. Load built-in replaces only the draft until you save. Restart after changing a shader. If an incompatible resource layout prevents startup, run `cargo run -- --builtin-shaders` and disable or correct the override. The Sky menu changes the static sky flag immediately.
 
 The available parts are common, fullscreen, mesh, overlay, grass, water, particles, post, resolve, screen, graph and mip. Common and fullscreen are shared source fragments. Graph and mip apply to animated Node Images. Screen supplies the wrapper for script post effects.
 
@@ -699,7 +713,7 @@ UV coordinates run from 0 to 1 from the top left. Size is the viewport in physic
 
 ## Terrain and rendering
 
-Construct.Terrain(name?,size?,resolution?) defaults to a 32-unit square with 64 cells per side. Resolution accepts integers from 8 to 512. The editor can resample it later. The dyntopo flag simplifies planar patches on Standard terrain while keeping the heightfield for sculpting and physics. On its Terrain record, use local X and Z in the closed interval [−size/2, size/2]. HeightAt(x,z) interpolates the supporting triangle, SetHeight(x,z,height) updates the nearest vertex, and SetHeights(float32Array) replaces all (resolution + 1)² row-major heights. Physics.Raycast uses the same triangles in world space. PaintAt(x,z,slot) reads a normalized material weight. SetPaint(x,z,slot,strength=1) blends toward that slot at one of 256 × 256 samples. Slot zero is the residual base. Slots 1–32 address the materials array. The serialized weights array stores one run stream per layer, each integer equal to length × 256 + byte weight. Legacy 64 × 64 paint is resampled on load. The optional mixer record stores local material copies by zero-based materials index. Painting Grass or Water covers cells with at least half the weight at the center. The legacy grass array (resolution²), water flag and local level still load for existing scenes. Use positive scale and yaw rotation. Physics samples the supporting triangle below the body's center. Legacy water volumes apply buoyancy and drag using estimated shape volume. Legacy grass flags slow bodies. Painted surface materials alone provide visual effects.
+Construct.Terrain(name?,size?,resolution?) defaults to a 32-unit square with 64 cells per side. Resolution accepts integers from 8 to 512. The editor can resample it later. The dyntopo flag simplifies planar patches on Standard terrain while keeping the heightfield for sculpting and physics. On its Terrain record, use local X and Z in the closed interval [−size/2, size/2]. HeightAt(x,z) interpolates the supporting triangle, SetHeight(x,z,height) updates the nearest vertex, and SetHeights(float32Array) replaces all (resolution + 1)² row-major heights. Physics.Raycast uses the same triangles in world space. PaintAt(x,z,slot) reads a normalized material weight. SetPaint(x,z,slot,strength=1) blends toward that slot at one of 256 × 256 samples. Slot zero is the residual base. Slots 1–32 address the materials array. The serialized weights array stores one run stream per layer, each integer equal to length × 256 + byte weight. Legacy 64 × 64 paint is resampled on load. The optional mixer record stores local material copies by zero-based materials index. Painted grass uses a continuous weight mask. Water covers cells with at least half the weight at the center. The legacy grass array (resolution²), water flag and local level still load for existing scenes. Use positive scale and yaw rotation. Physics samples the supporting triangle below the body's center. Legacy water volumes apply buoyancy and drag using estimated shape volume. Legacy grass flags slow bodies. Painted surface materials alone provide visual effects.
 
 Scene lighting fields aa (Off, FXAA, SMAA, MSAA), occlusion and streaming control presentation. MSAA uses four samples and a depth resolve. SMAA uses a single-pass morphological edge search with analytical weights. The conservative occlusion test uses up to 32 solid default cubes in perspective views and only rejects unmaterialed objects fully behind them in the opaque pass. Streaming manages GPU residency for meshes and materials. Editor CPU mesh sources remain available for picking. A material's filter can be Nearest, Bilinear or Trilinear. Static maps and animated material graphs both use mip chains.
 
@@ -745,7 +759,7 @@ mist.Stop(false); // keep existing particles until their lifetime expires
 | Erosion | ErosionStrength, ErosionMap, ErosionEdgeWidth, ErosionEdgeColor, ErosionScroll XY, ErosionSoftness |
 | Warp | WarpingAmount, WarpingScale, WarpingSpeed, WarpingMap, WarpingAxis XY |
 
-Initial values and lifetime factors/offsets accept a number, [minimum, maximum] or {curve: [[t, value], ...]} with 2–64 strictly increasing t values in [0,1]. Start curves use normalized emission phase, repeating over the maximum lifetime for unbounded emitters. Lifetime curves use normalized age. Texture, ErosionMap and WarpingMap accept image paths, .ahimage paths or NodeImage graph keys from Publish. Null uses a soft disc or procedural noise. See the [implementation decisions](../DECISIONS.md) for capacity and simulation limits.
+Initial values and lifetime factors/offsets accept a number, [minimum, maximum] or {curve: [[t, value], ...]} with 2–64 strictly increasing t values in [0,1]. Start curves use normalized emission phase, repeating over the maximum lifetime for unbounded emitters. Lifetime curves use normalized age. Texture, ErosionMap and WarpingMap accept image paths, .ahimage paths or NodeImage graph keys from Publish. Null uses a soft disc or procedural noise.
 
 ## @engine/audio
 
@@ -863,4 +877,43 @@ Scene JSON lives at `out/scenes/Name/Name.ahscene` with siblings in `assets/`. S
 | `scripts`, `properties` | Per-entity list of script name and properties. Each property has name, property_type and value. |
 | `components.animation`, `skeleton`, `bone` | Optional clip and two boolean rig markers. Canvas elements carry their own animation. |
 
-See the [command and field reference](../AGENTS/engine/automation.md) for all operations and a runnable replay.
+See the [command and field reference](AGENTS/engine/automation.md) for all operations and a runnable replay.
+
+## @engine/web
+
+Import the client from a Play script. The console name is `Web`. Use a WebSocket endpoint on your web server. A browser page can subscribe to that same endpoint and the server can relay messages between clients. A static page by itself cannot accept socket connections.
+
+```ts
+import * as Web from "@engine/web";
+
+@Script @Global
+class LivePanel extends Runtime {
+  OnInit() {
+    const link = new Web.Socket("wss://example.org/live");
+    link.OnOpen(() => link.Send(JSON.stringify({scene: Scene.Name})));
+    link.OnMessage(data => Scene.Emit("panel:message", data));
+    link.OnError(error => Debug.Error(error.message));
+    link.OnClose((code, reason) => Debug.Log(code, reason));
+  }
+}
+```
+
+Socket state progresses through Connecting, Open, Closing and Closed. Send accepts a string or Uint8Array while open. Each callback registration returns an unsubscribe function. Close accepts 1000 or a code from 3000 through 4999 and an optional UTF-8 reason up to 123 bytes.
+
+`Web.Request(url, {method: Web.Method.GET, responseType: Web.ResponseType.Json})` returns a promise for an object with status, ok, headers and data. Text is the default. Bytes returns Uint8Array. Supply string headers and an optional string body. HTTP error statuses resolve with ok set to false. Transport or decoding errors reject with WebError. OpenURL opens an HTTP or HTTPS address in the system browser.
+
+Network workers run outside V8. The runtime delivers results on updates. Each Play session supports 16 concurrent jobs and a 1 MiB body or message limit. The outgoing socket queue holds eight messages. Scene changes cancel jobs unless the initiating construct persists. Start network operations inside Play callbacks.
+
+## Event routing
+
+On and Once accept an optional third argument with a numeric priority and a filter. Higher priorities run first. A filtered Once listener waits for its first matching payload. Call the returned unsubscribe function to detach. Handlers receive the payload and original source.
+
+```ts
+Scene.Once<number>("score", (points, source) => Debug.Log(points), {
+  priority: 5, filter: points => points >= 100
+});
+player.Bubble("score", 120);
+Scene.Broadcast("reset", undefined, {layer: 2});
+```
+
+Emit stays local. Bubble visits the sender, its parent chain and Scene. Broadcast visits the sender then matching queryable descendants. ListenerCount returns the current subscription count on the receiver. Scene emits `scene:ready` with the scene name after initialization, `frame:begin` and `frame:end` with scaled delta seconds, and `construct:removed` with the detached construct. Physics bodies emit `contact` with other, phase and info.

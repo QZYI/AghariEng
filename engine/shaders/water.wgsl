@@ -85,14 +85,14 @@ fn bottom_z(uv:vec2f)->f32{
     let absorption=select(path*frame.ocean.x*(0.84+0.45*noise(vec3f(floor_pos.xz*0.41,12))),50.0,floor_z>=frame.projection.y*0.99999);
     let transmission=exp(-absorption*vec3f(1.07,0.38,0.24));
     let mottling=noise(vec3f(p*0.17,t*0.04))*0.77+noise(vec3f(p*0.65+slope,t*0.08))*0.23;
-    let deep=mix(vec3f(0.006,0.072,0.19),vec3f(0.014,0.27,0.43),smoothstep(0.19,0.85,mottling));
-    let scatter=mix(vec3f(0.03,0.48,0.47),deep,smoothstep(0.3,6.0,absorption));
+    let deep=mix(vec3f(0.006,0.046,0.112),vec3f(0.018,0.21,0.31),smoothstep(0.19,0.85,mottling));
+    let scatter=mix(vec3f(0.025,0.36,0.32),deep,smoothstep(0.3,6.0,absorption));
     let pool=mix(scatter*(0.28+0.72*lit)*dye,bed,transmission);
 
     let mirrored_uv=uv+bend*vec2f(0.27,0.56)*min(1.0,gap*1.7);
     let reflected=textureSampleLevel(reflection,clamp_linear,mirrored_uv,0).rgb;
     let angle=saturate(dot(normal,-ray));
-    let fresnel=0.047+0.91*pow(1.0-angle,4.35);
+    let fresnel=0.021+0.979*pow(1.0-angle,5.0);
     let highlight=pow(saturate(dot(reflect(ray,normal),sun)),mix(160.0,850.0,gloss));
     var color=mix(pool,reflected,saturate(fresnel*frame.ocean.y));
     color+=frame.sunlight.rgb*highlight*lit*5.0;

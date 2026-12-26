@@ -1,45 +1,144 @@
 {
   "size": 256,
-  "output": 2,
+  "output": 9,
   "nodes": [
     {
       "id": 1,
-      "kind": "RidgedNoise",
-      "scale": 7,
+      "kind": "TileNoise",
       "position": [
-        20,
-        30
+        12,
+        12
       ],
       "inputs": [
         null,
+        null,
+        null
+      ],
+      "scale": 5
+    },
+    {
+      "id": 2,
+      "kind": "TileNoise",
+      "position": [
+        12,
+        218
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 20
+    },
+    {
+      "id": 3,
+      "kind": "TileNoise",
+      "position": [
+        12,
+        424
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 166
+    },
+    {
+      "id": 4,
+      "kind": "Mix",
+      "position": [
+        230,
+        12
+      ],
+      "inputs": [
+        1,
+        2,
+        null
+      ],
+      "value": 0.44
+    },
+    {
+      "id": 5,
+      "kind": "Mix",
+      "position": [
+        454,
+        96
+      ],
+      "inputs": [
+        4,
+        3,
+        null
+      ],
+      "value": 0.29,
+      "gain": 1.15,
+      "bias": -0.075
+    },
+    {
+      "id": 6,
+      "kind": "Ramp",
+      "position": [
+        674,
+        18
+      ],
+      "inputs": [
+        5,
+        null,
+        null
+      ],
+      "color": [
+        0.323,
+        0.341,
+        0.346,
+        1
+      ],
+      "end": [
+        0.693,
+        0.681,
+        0.647,
+        1
+      ]
+    },
+    {
+      "id": 7,
+      "kind": "Contrast",
+      "position": [
+        460,
+        348
+      ],
+      "inputs": [
+        4,
+        null,
+        null
+      ],
+      "value": 3.4
+    },
+    {
+      "id": 8,
+      "kind": "Clamp",
+      "position": [
+        680,
+        326
+      ],
+      "inputs": [
+        7,
         null,
         null
       ]
     },
     {
-      "id": 2,
-      "kind": "Ramp",
+      "id": 9,
+      "kind": "Mix",
+      "position": [
+        915,
+        112
+      ],
       "inputs": [
-        1,
-        null,
+        6,
+        8,
         null
       ],
-      "position": [
-        300,
-        30
-      ],
-      "color": [
-        0.19,
-        0.21,
-        0.23,
-        1
-      ],
-      "end": [
-        0.67,
-        0.66,
-        0.63,
-        1
-      ]
+      "value": 0.046
     }
   ]
 }

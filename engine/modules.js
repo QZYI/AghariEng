@@ -65,7 +65,7 @@ function moveChildren(root, old, next) {
 }
 
 const nodeKinds =
-  "UV Time Color Value Image Noise Cells Checker Rings Gradient Wave Circle Square Transform Mix Add Subtract Multiply Divide Min Max Power Sine Abs Invert Contrast Brightness Threshold Grayscale Ramp Red Green Blue Alpha Combine Opacity Clamp Simplex Perlin Voronoi FBM Turbulence RidgedNoise CurlNoise Polar Twirl Mirror Repeat Kaleidoscope Distort Flow Fraction Floor Ceil Round Modulo SquareRoot Log Exp HSV HueShift Saturation Levels Curves Posterize Blur GaussianBlur Sharpen EdgeDetect Dilate Erode Bricks Hexagon Tiles Stripes Weave Sample Remap Switch Compare Swizzle".split(
+  "UV Time Color Value Image Noise TileNoise HeightNormal Cells Checker Rings Gradient Wave Circle Square Transform Mix Add Subtract Multiply Divide Min Max Power Sine Abs Invert Contrast Brightness Threshold Grayscale Ramp Red Green Blue Alpha Combine Opacity Clamp Simplex Perlin Voronoi FBM Turbulence RidgedNoise CurlNoise Polar Twirl Mirror Repeat Kaleidoscope Distort Flow Fraction Floor Ceil Round Modulo SquareRoot Log Exp HSV HueShift Saturation Levels Curves Posterize Blur GaussianBlur Sharpen EdgeDetect Dilate Erode ErodeAlpha DilateAlpha Over Screen Overlay Bricks Hexagon Tiles Stripes Weave Sample Remap Switch Compare Swizzle".split(
     " ",
   );
 class Graph {
@@ -124,8 +124,8 @@ const nodePorts = {
   UV: [], Time: [], Color: [], Value: [],
   Transform: ["UV","Offset X","Offset Y"], Mix: ["A","B","Factor"], Combine:["Red","Green","Blue"],
 };
-for (const name of ["Simplex","Perlin","Voronoi","FBM","Turbulence","RidgedNoise","CurlNoise","Polar","Twirl","Mirror","Repeat","Kaleidoscope","Bricks","Hexagon","Tiles","Stripes","Weave","Image","Noise","Cells","Checker","Rings","Gradient","Wave","Circle","Square"]) nodePorts[name]=["UV"];
-for (const name of ["Add","Subtract","Multiply","Divide","Power","Min","Max","Opacity"]) nodePorts[name]=["A","B"];
+for (const name of ["Simplex","Perlin","Voronoi","FBM","Turbulence","RidgedNoise","CurlNoise","Polar","Twirl","Mirror","Repeat","Kaleidoscope","Bricks","Hexagon","Tiles","Stripes","Weave","Image","Noise","TileNoise","Cells","Checker","Rings","Gradient","Wave","Circle","Square"]) nodePorts[name]=["UV"];
+for (const name of ["Add","Subtract","Multiply","Divide","Power","Min","Max","Opacity","Over","Screen","Overlay"]) nodePorts[name]=["A","B"];
 for (const name of nodeKinds) {
   Object.defineProperty(Graph.prototype, name === "Add" ? "Sum" : name, {
     value(options) { return this.add(name,options); }
@@ -510,6 +510,7 @@ function notifyContact(a,b,phase,hit){
     if(!e.Active)return;
     const info={...hit,normal};
     emit(listeners,e,other,phase,info);
+    if (e.ListenerCount("contact")) e.Emit("contact",{other,phase,info});
     for(const c of e.IsDynamic?contourChildren(e,true):e.Children)if(c.Active && c.Mesh)emit(listeners,c,other,phase,info);
   };
   send(a,b,hit.normal.Scale(-1));

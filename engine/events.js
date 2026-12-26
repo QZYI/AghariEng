@@ -31,7 +31,9 @@ function matchesProperty(e, name, value) {
 }
 const observers = new Map();
 let channels = new WeakMap();
-function listen(owner, key, fn, once) {
+function listen(owner, key, fn, once, {priority=0,filter}={}) {
+  if (!Number.isFinite(priority) || (filter!==undefined && typeof filter!=="function"))
+    throw TypeError("Expected finite priority and optional event predicate");
   if (typeof key !== "string" || !key || typeof fn !== "function")
     throw TypeError("Expected event name and handler");
   if (!channels.has(owner)) channels.set(owner, new Map());
@@ -42,26 +44,44 @@ function listen(owner, key, fn, once) {
     set.delete(handler);
     if (!set.size && map.get(key) === set) map.delete(key);
   };
-  const handler = (payload) => {
-    if (once) off();
-    fn(payload);
+  const subscriber = activeOwner;
+  const handler = (payload,source) => {
+    const previous = activeOwner;
+    activeOwner = subscriber;
+    try {
+      if (filter && !filter(payload,source)) return;
+      if (once) off();
+      fn(payload,source);
+    } finally { activeOwner = previous; }
   };
+  handler.priority = priority;
   set.add(handler);
   const off = trackCleanup(cancel);
   return off;
 }
 const events = {
-  On(key, fn) {
-    return listen(this, key, fn, false);
+  On(key, fn, options) { return listen(this,key,fn,false,options); },
+  Once(key, fn, options) { return listen(this,key,fn,true,options); },
+  ListenerCount(key) { return channels.get(this)?.get(key)?.size ?? 0; },
+  Emit(key,payload) { deliver(this,key,payload,this); },
+  Bubble(key,payload) {
+    const path = [];
+    for (let e=this; e && e!==Scene; e=e.Parent) path.push(e);
+    path.push(Scene);
+    for (const owner of path) deliver(owner,key,payload,this);
   },
-  Once(key, fn) {
-    return listen(this, key, fn, true);
-  },
-  Emit(key, payload) {
-    const set = channels.get(this)?.get(key);
-    if (set) for (const handler of [...set]) if (set.has(handler)) dispatch(handler, payload);
+  Broadcast(key,payload,query={}) {
+    const recipients = this.Query(query);
+    deliver(this,key,payload,this);
+    for (const e of recipients) if (e.IsAlive) deliver(e,key,payload,this);
   },
 };
+function deliver(owner,key,payload,source) {
+  const set = channels.get(owner)?.get(key);
+  if (!set) return;
+  for (const handler of [...set].sort((a,b)=>b.priority-a.priority))
+    if (set.has(handler)) dispatch(handler,payload,source);
+}
 const searches = {
   FindById(id) {
     if(this!==Scene)return this.FindFirst(e=>e.Id===id);

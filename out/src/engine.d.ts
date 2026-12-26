@@ -18,7 +18,13 @@ type ContactCallback = (
   hit: ContactHit,
 ) => void;
 declare const Viewport: typeof Debug.Viewport;
-interface EventChannels {}
+interface EventChannels {
+  "frame:begin":number;
+  "frame:end":number;
+  "scene:ready":string;
+  "construct:removed":Construct;
+  contact:{other:Construct;phase:ContactPhase;info:ContactHit};
+}
 declare const Component: {
   readonly Skeleton: "skeleton";
   readonly Animator: "animator";
@@ -173,23 +179,30 @@ declare class Random {
   Range(min: number, max: number): number;
   NextInt(min: number, max: number): number;
 }
+interface EventOptions<T> {
+  priority?: number;
+  filter?: (payload:T, source:Construct | typeof Scene)=>boolean;
+}
 interface EventSourceAPI {
+  ListenerCount(channel:string):number;
+  Bubble<T=unknown>(channel:string,payload?:T):void;
+  Broadcast<T=unknown>(channel:string,payload?:T,query?:QueryOptions):void;
   On<K extends keyof EventChannels>(
     channel: K,
-    callback: (payload: EventChannels[K]) => void,
+    callback: (payload: EventChannels[K], source:Construct | typeof Scene) => void, options?:EventOptions<EventChannels[K]>,
   ): () => void;
   Once<K extends keyof EventChannels>(
     channel: K,
-    callback: (payload: EventChannels[K]) => void,
+    callback: (payload: EventChannels[K], source:Construct | typeof Scene) => void, options?:EventOptions<EventChannels[K]>,
   ): () => void;
   Emit<K extends keyof EventChannels>(
     channel: K,
     payload: EventChannels[K],
   ): void;
-  On<T = unknown>(channel: string, callback: (payload: T) => void): () => void;
+  On<T = unknown>(channel: string, callback: (payload: T, source:Construct | typeof Scene) => void, options?:EventOptions<T>): () => void;
   Once<T = unknown>(
     channel: string,
-    callback: (payload: T) => void,
+    callback: (payload: T, source:Construct | typeof Scene) => void, options?:EventOptions<T>,
   ): () => void;
   Emit<T = unknown>(channel: string, payload?: T): void;
 }
@@ -1170,6 +1183,13 @@ declare module "@engine/nodeImage" {
     readonly EdgeDetect: "EdgeDetect";
     readonly Dilate: "Dilate";
     readonly Erode: "Erode";
+    readonly TileNoise: "TileNoise";
+    readonly HeightNormal: "HeightNormal";
+    readonly ErodeAlpha: "ErodeAlpha";
+    readonly DilateAlpha: "DilateAlpha";
+    readonly Over: "Over";
+    readonly Screen: "Screen";
+    readonly Overlay: "Overlay";
     readonly Bricks: "Bricks";
     readonly Hexagon: "Hexagon";
     readonly Tiles: "Tiles";
@@ -1253,6 +1273,13 @@ declare module "@engine/nodeImage" {
     | "EdgeDetect"
     | "Dilate"
     | "Erode"
+    | "TileNoise"
+    | "HeightNormal"
+    | "ErodeAlpha"
+    | "DilateAlpha"
+    | "Over"
+    | "Screen"
+    | "Overlay"
     | "Bricks"
     | "Hexagon"
     | "Tiles"
@@ -1335,6 +1362,13 @@ declare module "@engine/nodeImage" {
     type EdgeDetect = "EdgeDetect";
     type Dilate = "Dilate";
     type Erode = "Erode";
+    type TileNoise = "TileNoise";
+    type HeightNormal = "HeightNormal";
+    type ErodeAlpha = "ErodeAlpha";
+    type DilateAlpha = "DilateAlpha";
+    type Over = "Over";
+    type Screen = "Screen";
+    type Overlay = "Overlay";
     type Bricks = "Bricks";
     type Hexagon = "Hexagon";
     type Tiles = "Tiles";
@@ -1887,7 +1921,7 @@ declare module "@engine/animation" {
     time: number;
     value: number;
     interpolation?: Interpolation;
-    easing?: Easing;
+    easing?: Easing | {Bezier:[number,number,number,number]};
     incoming?: number;
     outgoing?: number;
   }
@@ -1934,6 +1968,7 @@ declare module "@engine/animation" {
     readonly IsSkeleton: true;
     readonly Bones: Bone[];
     AddBone(name: string, parent?: Construct, position?: Vec3): Bone;
+    TrackIK(chain:Bone[], target:Vec3 | Construct, options?:{iterations?:number;tolerance?:number}):()=>void;
     SolveIK(
       chain: Bone[],
       target: Vec3,
@@ -1965,3 +2000,34 @@ type Skeleton = import("@engine/animation").Skeleton;
 declare const Animator: typeof import("@engine/animation").Animator;
 declare const Bone: typeof import("@engine/animation").Bone;
 declare const Skeleton: typeof import("@engine/animation").Skeleton;
+
+declare module "@engine/web" {
+  export const Method: {readonly [K in "GET"|"HEAD"|"POST"|"PUT"|"PATCH"|"DELETE"]:K};
+  export const ResponseType: {readonly [K in "Text"|"Json"|"Bytes"]:K};
+  export const SocketState: {readonly [K in "Connecting"|"Open"|"Closing"|"Closed"]:K};
+  export const ErrorKind: {readonly [K in "Network"|"Cancelled"|"State"]:K};
+  export class WebError extends Error { readonly kind:keyof typeof ErrorKind; }
+  export interface RequestOptions {
+    method?:keyof typeof Method;
+    responseType?:keyof typeof ResponseType;
+    headers?:Record<string,string>;
+    body?:string;
+  }
+  export interface Response<T=unknown> {status:number;ok:boolean;headers:Record<string,string>;data:T}
+  export function Request(url:string, options:RequestOptions & {responseType:"Bytes"}):Promise<Response<Uint8Array>>;
+  export function Request<T=unknown>(url:string, options:RequestOptions & {responseType:"Json"}):Promise<Response<T>>;
+  export function Request(url:string, options?:RequestOptions & {responseType?:"Text"}):Promise<Response<string>>;
+  export function Request(url:string, options:RequestOptions):Promise<Response>;
+  export class Socket {
+    readonly State:keyof typeof SocketState;
+    constructor(url:string);
+    OnOpen(callback:()=>void):()=>void;
+    OnMessage(callback:(data:string|Uint8Array)=>void):()=>void;
+    OnClose(callback:(code:number,reason:string)=>void):()=>void;
+    OnError(callback:(error:WebError)=>void):()=>void;
+    Send(data:string|Uint8Array):void;
+    Close(code?:number,reason?:string):void;
+  }
+  export function OpenURL(url:string):void;
+}
+declare const Web:typeof import("@engine/web");
