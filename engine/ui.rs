@@ -33,6 +33,8 @@ pub enum UiCommand {
     OpenRig,
     SelectTerrain(u32),
     DeleteAsset(String),
+    RefreshShaders,
+    StaticSky(bool),
     ExportBoolean(u32),
     Boolean(crate::csg::Operation, Vec<u32>),
     Scene(crate::project::Operation),
@@ -51,6 +53,7 @@ pub enum UiCommand {
     StopPlay,
     AddEntity(SceneEntity),
     CreateAssetFolder(String),
+    RemoveEmptyFolder(String),
     PickImportAsset(String),
     DeleteEntity(u32),
     UpdateEntity(SceneEntity),
@@ -122,6 +125,11 @@ pub struct ViewportDebugSettings {
     pub show_wireframe: bool,
     pub show_normals: bool,
     pub show_colliders: bool,
+    pub hide_bones: bool,
+    pub scene_bones: bool,
+    pub hide_curves: bool,
+    pub hide_lights: bool,
+    pub hide_cameras: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -191,6 +199,7 @@ pub struct EngineUi {
     pub local: bool,
     pub timeline: crate::motion::Timeline,
     rig: crate::rig::Sheet,
+    shaders: crate::shader_editor::Editor,
     pub studio: crate::studio::Studio,
     context: EguiContext,
     pending_events: Vec<EguiEvent>,
@@ -257,6 +266,15 @@ pub fn workspace_path() -> std::path::PathBuf {
         .join("Aghari/layout.json")
 }
 impl EngineUi {
+    pub fn interacting(&self) -> bool {
+        self.timeline.playing
+            || self.studio.animating()
+            || !self.pressed_keys.is_empty()
+            || self.context.input(|i| i.pointer.any_down())
+    }
+    pub fn profiling(&self) -> bool {
+        self.active_debug_panel == Some(DebugPanel::Profiler)
+    }
     pub fn particle_time(&self, id: u32, time: f32) {
         self.context
             .data_mut(|d| d.insert_temp(egui::Id::unique(("particle_time", id)), time));
@@ -331,6 +349,7 @@ impl EngineUi {
             local: false,
             timeline: Default::default(),
             rig: Default::default(),
+            shaders: Default::default(),
             studio: Default::default(),
             pending_events: Vec::new(),
             modifiers: Modifiers::default(),
@@ -793,6 +812,7 @@ impl EngineUi {
                 show_wireframe: runtime_debug.show_wireframe,
                 show_normals: runtime_debug.show_normals,
                 show_colliders: runtime_debug.show_colliders,
+                ..self.viewport_debug
             };
         }
         if !runtime_debug.enabled {
@@ -862,7 +882,21 @@ impl EngineUi {
             .map_or(0, |id| id.saturating_add(1));
         let posed = self.animation_scene(entities, mode);
         let preview = posed.as_deref().unwrap_or(entities);
+        let rig_root = self
+            .selected_entity_id
+            .filter(|_| animating)
+            .and_then(|id| crate::rig::skeleton(entities, id));
         let selected_id = &mut self.selected_entity_id;
+        if let Some(root) = rig_root {
+            self.multiple.retain(|id| {
+                *id == root
+                    || entities.iter().any(|e| {
+                        e.id == *id
+                            && e.components.bone
+                            && crate::rig::skeleton(entities, *id) == Some(root)
+                    })
+            });
+        }
         self.multiple
             .retain(|id| entities.iter().any(|e| e.id == *id));
         if selected_id.is_none_or(|id| !self.multiple.contains(&id)) {
@@ -945,7 +979,40 @@ impl EngineUi {
                 }
             }
             for entity in preview {
+                if mode == EngineMode::Editor
+                    && !self.assets.editing_material()
+                    && crate::project::visible(entities, entity)
+                    && ((!viewport_debug.hide_lights && entity.components.light.is_some())
+                        || (!viewport_debug.hide_cameras && entity.is_camera))
+                    && let Some((point, _)) =
+                        project_to_viewport(entity.transform.position, camera, panels.viewport)
+                {
+                    let p = context
+                        .layer_painter(egui::LayerId::background())
+                        .with_clip_rect(panels.viewport);
+                    if entity.components.light.is_some() {
+                        p.circle_stroke(point, 5., (1.4, GOLD));
+                        for i in 0..8 {
+                            let d = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+                            p.line_segment([point + d * 7., point + d * 10.], (1., GOLD));
+                        }
+                    } else {
+                        p.rect_stroke(
+                            Rect::from_center_size(point, egui::vec2(16., 11.)),
+                            2.,
+                            (1.5, BLUE),
+                            egui::StrokeKind::Inside,
+                        );
+                        p.circle_stroke(point, 3., (1., BLUE));
+                    }
+                }
                 if entity.components.bone
+                    && if animating {
+                        !viewport_debug.hide_bones
+                    } else {
+                        viewport_debug.scene_bones
+                    }
+                    && !self.assets.editing_material()
                     && mode == EngineMode::Editor
                     && crate::project::visible(entities, entity)
                     && let Some((p, _)) =
@@ -954,6 +1021,8 @@ impl EngineUi {
                     let draw = context
                         .layer_painter(egui::LayerId::background())
                         .with_clip_rect(panels.viewport);
+                    let active = Some(entity.id) == *selected_id;
+                    let tint = if active { GOLD } else { TEAL };
                     if let Some(parent) = preview
                         .iter()
                         .find(|e| Some(e.id) == entity.components.parent && e.components.bone)
@@ -964,13 +1033,15 @@ impl EngineUi {
                         let w = egui::vec2(-d.y, d.x).normalized() * 6.;
                         draw.add(egui::Shape::convex_polygon(
                             vec![q, q + d * 0.25 + w, p, q + d * 0.25 - w],
-                            TEAL.gamma_multiply(0.35),
-                            (1., TEAL),
+                            tint.gamma_multiply(if active { 0.72 } else { 0.35 }),
+                            (if active { 2. } else { 1. }, tint),
                         ));
                     }
-                    draw.circle_filled(p, 4., GOLD);
+                    draw.circle(p, if active { 5. } else { 3. }, tint, (1., theme::INK));
                 }
                 if let Some(curve) = &entity.components.curve
+                    && !viewport_debug.hide_curves
+                    && mode == EngineMode::Editor
                     && crate::project::visible(entities, entity)
                     && !self.assets.editing_material()
                 {
@@ -991,6 +1062,8 @@ impl EngineUi {
                 panels.toolbar,
                 mode,
                 ToolbarState {
+                    animating,
+                    boolean: (!animating).then_some(&mut action),
                     preferences: &mut self.preferences,
                     reset_layout: &mut reset_layout,
                     scene: &self.scene,
@@ -1007,6 +1080,17 @@ impl EngineUi {
                 &mut commands,
             );
             self.preferences.window(context, &mut reset_layout);
+            if let Some(manager) = manager
+                && mode == EngineMode::Editor
+                && self.preferences.shaders_open
+            {
+                self.shaders.show(
+                    context,
+                    manager,
+                    &mut self.preferences.shaders_open,
+                    &mut commands,
+                );
+            }
             if reset_layout {
                 self.pending_tab = None;
                 dock_layout = DockLayout::default();
@@ -1041,6 +1125,7 @@ impl EngineUi {
                 panels.explorer,
                 entities,
                 ExplorerState {
+                    rig_root,
                     multiple: &mut self.multiple,
                     assets: &mut self.assets,
                     catalog: asset_catalog,
@@ -1054,7 +1139,9 @@ impl EngineUi {
             if animating {
                 panel_area(context, "animation-track", track_rect, theme::PANEL, |ui| {
                     ui.horizontal(|ui| {
-                        ui.colored_label(GOLD, "Animation");
+                        icons::mark(ui, Icon::Animation, TEAL);
+                        ui.strong("Animation");
+                        ui.separator();
                         for (m, name) in [
                             (GizmoMode::Move, "Move"),
                             (GizmoMode::Rotate, "Rotate"),
@@ -1066,11 +1153,15 @@ impl EngineUi {
                         if asset_status.contains(".ahmotion") {
                             ui.small(asset_status);
                         }
+                        ui.separator();
                         ui.selectable_value(&mut self.timeline.in_scene, false, "Studio");
                         ui.selectable_value(&mut self.timeline.in_scene, true, "In scene");
-                        if ui.button("Close").clicked() {
-                            self.timeline.open = false;
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Close").clicked() {
+                                self.timeline.open = false;
+                                self.timeline.playing = false;
+                            }
+                        });
                     });
                     if let Some(mut entity) = entities
                         .iter()
@@ -1215,6 +1306,7 @@ impl EngineUi {
                 if context.input(|i| i.pointer.secondary_clicked()) {
                     self.assets.image_menu = None;
                     self.assets.context_asset = None;
+                    self.assets.folder_menu = None;
                 }
                 panel_area(
                     context,
@@ -1246,6 +1338,7 @@ impl EngineUi {
             }
 
             if mode == EngineMode::Editor
+                && !animating
                 && let Some(pointer) = context.input(|i| {
                     i.pointer
                         .any_released()
@@ -1312,7 +1405,7 @@ impl EngineUi {
                     &mut active_debug_panel,
                     &mut viewport_debug,
                     profiler,
-                    &self.profiler_history,
+                    (&self.profiler_history, runtime_debug),
                 );
             }
             if debug_enabled && !runtime_debug.lines.is_empty() {
@@ -1375,14 +1468,15 @@ impl EngineUi {
                             )
                     });
                 if !painting
-                    && !editing::marquee(
-                        context,
-                        panels.viewport,
-                        camera,
-                        entities,
-                        selected_id,
-                        &mut self.multiple,
-                    )
+                    && (animating
+                        || !editing::marquee(
+                            context,
+                            panels.viewport,
+                            camera,
+                            entities,
+                            selected_id,
+                            &mut self.multiple,
+                        ))
                 {
                     let before = commands.len();
                     show_gizmo(
@@ -1393,15 +1487,12 @@ impl EngineUi {
                                 && !e.components.folder
                                 && (!animating || e.components.bone || !self.timeline.preview)
                         }),
-                        (gizmo_mode, self.local, mesh_library),
+                        (gizmo_mode, self.local, mesh_library, animating),
                         camera,
                         &mut active_gizmo_axis,
                         &mut commands,
                     );
-                    if gizmo_mode == GizmoMode::Move
-                        && !(animating && self.timeline.preview)
-                        && active_gizmo_axis.is_none()
-                    {
+                    if gizmo_mode == GizmoMode::Move && !animating && active_gizmo_axis.is_none() {
                         let drag = Id::unique("free-mesh");
                         let (pressed, down, p, origin, shift) = context.input(|i| {
                             (
@@ -1490,7 +1581,16 @@ impl EngineUi {
                         })
                         && let Some(UiCommand::UpdateEntity(pose)) = commands.last_mut()
                     {
-                        *pose = self.rig.record(original, pose, self.timeline.time);
+                        if self.rig.ik
+                            && gizmo_mode == GizmoMode::Move
+                            && let Some(batch) =
+                                self.rig
+                                    .record_chain(entities, preview, pose, self.timeline.time)
+                        {
+                            *commands.last_mut().unwrap() = UiCommand::ReplaceScene(batch);
+                        } else {
+                            *pose = self.rig.record(original, pose, self.timeline.time);
+                        }
                         self.timeline.seek(self.timeline.time);
                     } else if self.multiple.len() > 1
                         && commands.len() > before
@@ -1518,26 +1618,39 @@ impl EngineUi {
                     }) {
                         let joint = preview
                             .iter()
-                            .filter(|e| animating && e.components.bone)
+                            .filter(|e| {
+                                animating
+                                    && !viewport_debug.hide_bones
+                                    && e.components.bone
+                                    && crate::rig::skeleton(entities, e.id) == rig_root
+                            })
                             .find(|e| {
                                 project_to_viewport(e.transform.position, camera, panels.viewport)
                                     .is_some_and(|(p, _)| p.distance(pointer) < 10.)
                             });
-                        let clicked = joint.map(|e| e.id).or_else(|| {
-                            pick_scene_entity(
-                                pointer,
-                                panels.viewport,
-                                entities,
-                                camera,
-                                mesh_library,
-                            )
-                        });
-                        editing::choose(
-                            clicked,
-                            selected_id,
-                            &mut self.multiple,
-                            context.input(|i| i.modifiers.shift || i.modifiers.command),
-                        );
+                        if animating {
+                            if let Some(bone) = joint {
+                                editing::choose(
+                                    Some(bone.id),
+                                    selected_id,
+                                    &mut self.multiple,
+                                    false,
+                                );
+                            }
+                        } else {
+                            editing::choose(
+                                pick_scene_entity(
+                                    pointer,
+                                    panels.viewport,
+                                    entities,
+                                    camera,
+                                    mesh_library,
+                                ),
+                                selected_id,
+                                &mut self.multiple,
+                                context.input(|i| i.modifiers.shift || i.modifiers.command),
+                            );
+                        }
                         active_gizmo_axis = None;
                     }
                 }
@@ -1555,7 +1668,8 @@ impl EngineUi {
                 );
             }
             let typing = context.egui_wants_keyboard_input();
-            let open = !egui::Popup::is_any_open(context)
+            let open = !animating
+                && !egui::Popup::is_any_open(context)
                 && context.input(|i| {
                     i.pointer.secondary_clicked()
                         || (mode == EngineMode::Playing
@@ -1627,7 +1741,32 @@ impl EngineUi {
                                     )
                                 });
                         }
-                        if panels.assets.contains(at) {
+                        if !animating && panels.assets.contains(at) {
+                            if let Some(path) = self.assets.folder_menu.clone() {
+                                ui.colored_label(GOLD, &path);
+                                if ui.button("Open folder").clicked() {
+                                    self.assets.open_folder(&path);
+                                }
+                                if ui.button("Copy folder path").clicked() {
+                                    ui.ctx().copy_text(path.clone());
+                                }
+                                if ui.button("Import here…").clicked() {
+                                    commands.push(UiCommand::PickImportAsset(path.clone()));
+                                }
+                                if ui.button("New material here").clicked() {
+                                    self.assets.new_material(&path);
+                                }
+                                if ui.button("New node image here").clicked() {
+                                    self.assets.open_image = Some(String::new());
+                                }
+                                if ui.button("New subfolder…").clicked() {
+                                    self.asset_folder = format!("{path}/");
+                                }
+                                if ui.button("Delete empty folder").clicked() {
+                                    commands.push(UiCommand::RemoveEmptyFolder(path));
+                                }
+                                return;
+                            }
                             if let Some(path) = &self.assets.context_asset {
                                 if (path.ends_with(".glb") || path.ends_with(".gltf"))
                                     && ui.button("Insert animated rig").clicked()
@@ -1712,20 +1851,15 @@ impl EngineUi {
                             {
                                 action = Some(Action::Reset);
                             }
-                        } else if panels.viewport.contains(at) {
-                            if ui
+                        } else if panels.viewport.contains(at)
+                            && ui
                                 .add(
                                     egui::Button::new("Reset view")
                                         .shortcut_text(self.preferences.binding("Home")),
                                 )
                                 .clicked()
-                            {
-                                home = true;
-                            }
-                            ui.checkbox(&mut viewport_debug.show_wireframe, "Wireframe");
-                            ui.checkbox(&mut viewport_debug.show_normals, "Normals");
-                            ui.checkbox(&mut viewport_debug.show_colliders, "Colliders")
-                                .on_hover_text("Outline active physics shapes");
+                        {
+                            home = true;
                         }
                         ui.separator();
                         if !scene_target && !panels.inspector.contains(at) {
@@ -1884,7 +2018,10 @@ impl EngineUi {
                 self.assets.image_menu = None;
                 commands.push(UiCommand::Status(format!("Image error: {e:#}")));
             }
-            if !self.preferences.open && !egui::Popup::is_any_open(context) {
+            if !self.preferences.open
+                && !self.preferences.shaders_open
+                && !egui::Popup::is_any_open(context)
+            {
                 show_resize_handles(context, panels, logical_size, &mut dock_layout);
             }
             show_docking_targets(context, panels, &mut dock_layout);
@@ -2400,7 +2537,7 @@ fn panel_layout(size: [u32; 2], layout: DockLayout) -> PanelRects {
         }
     }
     let toolbar_rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(width, toolbar_height));
-    let debug_panel_top = (viewport_rect.max.y - 230.0).max(viewport_rect.min.y);
+    let debug_panel_top = (viewport_rect.max.y - 360.0).max(viewport_rect.min.y);
     let debug_panel_rect = Rect::from_min_max(
         Pos2::new(viewport_rect.min.x, debug_panel_top),
         viewport_rect.max,
@@ -2417,6 +2554,8 @@ fn panel_layout(size: [u32; 2], layout: DockLayout) -> PanelRects {
 }
 
 struct ToolbarState<'a> {
+    animating: bool,
+    boolean: Option<&'a mut Option<Action>>,
     preferences: &'a mut crate::preferences::Preferences,
     reset_layout: &'a mut bool,
     scene: &'a str,
@@ -2507,6 +2646,21 @@ fn show_toolbar(
                     commands.push(UiCommand::StartPlay);
                 }
                 ui.separator();
+                if let Some(action) = state.boolean
+                    && ui.available_width() > 420.
+                {
+                    for ((op, name, binding), icon) in crate::csg::TOOLS.into_iter().zip([
+                        Icon::Union,
+                        Icon::Subtract,
+                        Icon::Intersect,
+                        Icon::Separate,
+                    ]) {
+                        if icons::button(ui, icon, &format!("{name}   {binding}"), false, VIOLET) {
+                            *action = Some(Action::Boolean(op));
+                        }
+                    }
+                    ui.separator();
+                }
                 for (icon, label, m) in [
                     (Icon::Move, "Move   1", GizmoMode::Move),
                     (Icon::Rotate, "Rotate   2", GizmoMode::Rotate),
@@ -2540,10 +2694,11 @@ fn show_toolbar(
                 ) {
                     *state.local = !*state.local;
                 }
-                if let Some(selected) = state
-                    .entities
-                    .iter()
-                    .find(|e| Some(e.id) == *state.selected_id)
+                if !state.animating
+                    && let Some(selected) = state
+                        .entities
+                        .iter()
+                        .find(|e| Some(e.id) == *state.selected_id)
                 {
                     ui.separator();
                     if icons::button(
@@ -2584,10 +2739,20 @@ fn show_toolbar(
             }
             if state.debug_enabled {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (icon, label, panel) in [
-                        (Icon::Viewport, "Viewport   Shift+F3", DebugPanel::Viewport),
-                        (Icon::Chart, "Profiler   Shift+F2", DebugPanel::Profiler),
-                    ] {
+                    if ui
+                        .selectable_label(
+                            *state.active_debug_panel == Some(DebugPanel::Viewport),
+                            "View",
+                        )
+                        .on_hover_text("Viewport   Shift+F3")
+                        .clicked()
+                    {
+                        *state.active_debug_panel =
+                            toggle_debug_panel(*state.active_debug_panel, DebugPanel::Viewport);
+                    }
+                    {
+                        let (icon, label, panel) =
+                            (Icon::Chart, "Profiler   Shift+F2", DebugPanel::Profiler);
                         if icons::button(
                             ui,
                             icon,
@@ -2685,6 +2850,8 @@ fn add_construct_menu(
         "BillboardCanvas",
         "Decal",
         "BezierCurve",
+        "CircularCurve",
+        "PolylineCurve",
         "Folder",
         "InputBinding",
         "AudioSource",
@@ -2759,6 +2926,19 @@ fn add_construct_menu(
             "AudioSource" => e.components.audio = Some(Default::default()),
             "Terrain" => e.components.terrain = Some(Default::default()),
             "ParticleSystem" => e.components.particles = Some(Default::default()),
+            "CircularCurve" => {
+                e.components.curve = Some(crate::project::BezierCurve {
+                    kind: crate::project::CurveKind::Circle,
+                    points: [[0.; 3], [2., 0., 0.], [0., 0., 2.], [0.; 3]],
+                    ..Default::default()
+                })
+            }
+            "PolylineCurve" => {
+                e.components.curve = Some(crate::project::BezierCurve {
+                    kind: crate::project::CurveKind::Polyline,
+                    ..Default::default()
+                })
+            }
             "BezierCurve" => e.components.curve = Some(Default::default()),
             "Skeleton" => e.components.skeleton = true,
             "Bone" => e.components.bone = true,
@@ -3037,13 +3217,13 @@ fn show_debug_panel(
     active_panel: &mut Option<DebugPanel>,
     viewport_debug: &mut ViewportDebugSettings,
     profiler: ProfilerSnapshot,
-    profiler_history: &VecDeque<f64>,
+    (profiler_history, runtime): (&VecDeque<f64>, &RuntimeDebugState),
 ) {
     panel_area(context, "runtime-debug-panel", rect, theme::PANEL, |ui| {
         ui.horizontal(|ui| {
             ui.heading(match panel {
                 DebugPanel::Profiler => "Profiler",
-                DebugPanel::Viewport => "Viewport Settings",
+                DebugPanel::Viewport => "View",
             });
             if ui.small_button("Close").clicked() {
                 *active_panel = None;
@@ -3052,6 +3232,41 @@ fn show_debug_panel(
         ui.separator();
         match panel {
             DebugPanel::Profiler => {
+                let key = ui.scope_id().with("resources");
+                let mut detail = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut detail, false, "Frame");
+                    ui.selectable_value(&mut detail, true, "Resources");
+                });
+                ui.data_mut(|d| d.insert_temp(key, detail));
+                if detail {
+                    let resources = &runtime.resources;
+                    let [used, capacity, allocated] = runtime.heap.map(|n| n as f64 / 1048576.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(TEAL, format!("V8 heap {used:.2} / {capacity:.2} MiB"));
+                        ui.label(format!("Scene buffers {allocated:.2} MiB"));
+                    });
+                    ui.weak("Native CPU · last frame");
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, ms) in [
+                            ("Interface", profiler.ui_ms),
+                            ("Scripts", profiler.script_update_ms),
+                            ("Snapshot", profiler.scene_snapshot_ms),
+                            ("Materials", profiler.material_ms),
+                            ("Render + present", profiler.render_ms),
+                        ] {
+                            ui.monospace(format!("{label} {ms:.3} ms   "));
+                        }
+                    });
+                    ui.separator();
+                    ui.weak("Calls · inclusive milliseconds · script methods and object snapshots");
+                    egui::ScrollArea::both().show_rows(ui, 18., resources.len(), |ui, range| {
+                        for (label, count, total) in &resources[range] {
+                            ui.monospace(format!("{count:6}  {total:8.3} ms   {label}"));
+                        }
+                    });
+                    return;
+                }
                 let fps = if profiler.frame_ms > 0.0 {
                     1000.0 / profiler.frame_ms
                 } else {
@@ -3094,7 +3309,20 @@ fn show_debug_panel(
                 ui.checkbox(&mut viewport_debug.show_normals, "Show normals");
                 ui.checkbox(&mut viewport_debug.show_colliders, "Colliders")
                     .on_hover_text("Outline active physics shapes");
-                ui.small("Normals are visualized using their world-space direction.");
+                ui.separator();
+                ui.strong("Editor guides");
+                ui.checkbox(&mut viewport_debug.scene_bones, "Bones outside animation");
+                for (hide, name) in [
+                    (&mut viewport_debug.hide_curves, "Bézier curves"),
+                    (&mut viewport_debug.hide_bones, "Animation bones"),
+                    (&mut viewport_debug.hide_lights, "Lights"),
+                    (&mut viewport_debug.hide_cameras, "Cameras"),
+                ] {
+                    let mut visible = !*hide;
+                    if ui.checkbox(&mut visible, name).changed() {
+                        *hide = !visible;
+                    }
+                }
             }
         }
     });
@@ -3118,6 +3346,7 @@ enum Action {
 }
 
 struct ExplorerState<'a> {
+    rig_root: Option<u32>,
     multiple: &'a mut HashSet<u32>,
     assets: &'a mut AssetEditor,
     catalog: &'a Catalog,
@@ -3163,7 +3392,11 @@ fn show_explorer(
     panel_area(context, "scene-explorer", rect, theme::PANEL, |ui| {
         ui.horizontal(|ui| {
             show_dockable_title(ui, "Explorer", DockPanel::Explorer, dragging);
-            ui.colored_label(TEAL, format!("{}", entities.len()));
+            if state.rig_root.is_some() {
+                ui.colored_label(TEAL, "Rig");
+            } else {
+                ui.colored_label(TEAL, format!("{}", entities.len()));
+            }
             if state.multiple.len() > 1 {
                 ui.small(format!("{} selected", state.multiple.len()));
             }
@@ -3195,6 +3428,16 @@ fn show_explorer(
         }
         let query = state.filter.trim().to_lowercase();
         let mut rows = hierarchy(entities);
+        if let Some(root) = state.rig_root {
+            let depth = rows.iter().find(|(e, _)| e.id == root).map_or(0, |r| r.1);
+            rows.retain(|(e, _)| {
+                e.id == root
+                    || (e.components.bone && crate::rig::skeleton(entities, e.id) == Some(root))
+            });
+            for (_, d) in &mut rows {
+                *d = d.saturating_sub(depth);
+            }
+        }
         if !query.is_empty() {
             rows.retain(|(e, _)| e.name.to_lowercase().contains(&query));
         }
@@ -3207,158 +3450,168 @@ fn show_explorer(
             return;
         }
         let height = ui.spacing().interact_size.y.max(19.);
-        egui::ScrollArea::vertical().show_rows(ui, height, rows.len(), |ui, range| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            for &(entity, depth) in &rows[range] {
-                ui.push_id(entity.id, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_height(height);
-                        let p = ui.cursor().min;
-                        for level in 0..depth {
-                            let x = p.x + 5. + level as f32 * 13.;
-                            ui.painter().vline(
-                                x,
-                                (p.y - 3.)..=(p.y + 21.),
-                                (1., egui::Color32::from_gray(74)),
-                            );
-                            if level + 1 == depth {
-                                ui.painter().hline(
-                                    x..=x + 8.,
-                                    p.y + 9.,
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(ui, height, rows.len(), |ui, range| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                for &(entity, depth) in &rows[range] {
+                    ui.push_id(entity.id, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.set_height(height);
+                            ui.set_min_width(ui.available_width());
+                            let p = ui.cursor().min;
+                            for level in 0..depth {
+                                let x = p.x + 5. + level as f32 * 13.;
+                                ui.painter().vline(
+                                    x,
+                                    (p.y - 3.)..=(p.y + 21.),
                                     (1., egui::Color32::from_gray(74)),
                                 );
+                                if level + 1 == depth {
+                                    ui.painter().hline(
+                                        x..=x + 8.,
+                                        p.y + 9.,
+                                        (1., egui::Color32::from_gray(74)),
+                                    );
+                                }
                             }
-                        }
-                        ui.add_space(depth as f32 * 13.);
-                        let eye = ui
-                            .allocate_response(Vec2::splat(18.), egui::Sense::click())
-                            .on_hover_text("Hide / show subtree   H");
-                        let center = eye.rect.center();
-                        let stroke = egui::Stroke::new(
-                            1.3,
-                            if eye.hovered() { BLUE } else { Color32::GRAY },
-                        );
-                        ui.painter().add(egui::epaint::EllipseShape::stroke(
-                            center,
-                            Vec2::new(7., 4.5),
-                            stroke,
-                        ));
-                        if entity.enabled {
-                            ui.painter().circle_filled(center, 2., stroke.color);
-                        } else {
-                            ui.painter().line_segment(
-                                [center - Vec2::new(6., -6.), center + Vec2::new(6., -6.)],
-                                stroke,
+                            ui.add_space(depth as f32 * 13.);
+                            let eye = ui
+                                .allocate_response(Vec2::splat(18.), egui::Sense::click())
+                                .on_hover_text("Hide / show subtree   H");
+                            let center = eye.rect.center();
+                            let stroke = egui::Stroke::new(
+                                1.3,
+                                if eye.hovered() { BLUE } else { Color32::GRAY },
                             );
-                        }
-                        if eye.clicked() {
-                            let mut updated = entity.clone();
-                            updated.enabled = !updated.enabled;
-                            commands.push(UiCommand::UpdateEntity(updated));
-                        }
-                        let (icon, color) = if entity.components.skeleton {
-                            (Icon::Skeleton, GOLD)
-                        } else if entity.components.bone {
-                            (Icon::Bone, GOLD)
-                        } else if entity.components.animation.is_some() {
-                            (Icon::Animation, TEAL)
-                        } else if entity.components.canvas.is_some() {
-                            (Icon::Canvas, VIOLET)
-                        } else if entity.components.folder {
-                            (Icon::Folder, GOLD)
-                        } else if entity.components.group {
-                            (Icon::Group, GOLD)
-                        } else if entity.components.terrain.is_some() {
-                            (Icon::Terrain, TEAL)
-                        } else if entity.components.decal {
-                            (Icon::Image, VIOLET)
-                        } else if entity.components.curve.is_some() {
-                            (Icon::Curve, GOLD)
-                        } else if entity.components.audio.is_some() {
-                            (Icon::Audio, TEAL)
-                        } else if entity.components.input_binding.is_some() {
-                            (Icon::Keyboard, BLUE)
-                        } else if entity.components.particles.is_some() {
-                            (Icon::Particles, VIOLET)
-                        } else if entity.components.light.is_some() {
-                            (Icon::Sun, GOLD)
-                        } else if entity.components.body.is_some() {
-                            (Icon::Body, TEAL)
-                        } else if entity.is_camera {
-                            (Icon::Camera, RED)
-                        } else if entity.mesh_kind.is_some() {
-                            (Icon::Cube, BLUE)
-                        } else {
-                            (Icon::Empty, TEXT)
-                        };
-                        icons::mark(ui, icon, color);
-                        let response = ui.add(
-                            egui::Button::selectable(
-                                *state.selected_id == Some(entity.id)
-                                    || state.multiple.contains(&entity.id),
-                                &entity.name,
-                            )
-                            .sense(egui::Sense::click_and_drag()),
-                        );
-                        response.dnd_set_drag_payload(entity.id);
-                        if response.dnd_hover_payload::<u32>().is_some()
-                            && let Some(child) = response.dnd_release_payload::<u32>()
-                            && !crate::project::descendants(entities, *child).contains(&entity.id)
-                            && let Some(mut updated) =
-                                entities.iter().find(|e| e.id == *child).cloned()
-                        {
-                            updated.components.parent = Some(entity.id);
-                            commands.push(UiCommand::UpdateEntity(updated));
-                        }
-                        let pick = Id::unique("pick-parent");
-                        if let Some(source) = ui.data(|d| d.get_temp::<u32>(pick))
-                            && Some(source) == *state.selected_id
-                            && response.clicked()
-                        {
-                            if !crate::project::descendants(entities, source).contains(&entity.id)
+                            ui.painter().add(egui::epaint::EllipseShape::stroke(
+                                center,
+                                Vec2::new(7., 4.5),
+                                stroke,
+                            ));
+                            if entity.enabled {
+                                ui.painter().circle_filled(center, 2., stroke.color);
+                            } else {
+                                ui.painter().line_segment(
+                                    [center - Vec2::new(6., -6.), center + Vec2::new(6., -6.)],
+                                    stroke,
+                                );
+                            }
+                            if eye.clicked() {
+                                let mut updated = entity.clone();
+                                updated.enabled = !updated.enabled;
+                                commands.push(UiCommand::UpdateEntity(updated));
+                            }
+                            let (icon, color) = if entity.components.skeleton {
+                                (Icon::Skeleton, GOLD)
+                            } else if entity.components.bone {
+                                (Icon::Bone, GOLD)
+                            } else if entity.components.animation.is_some() {
+                                (Icon::Animation, TEAL)
+                            } else if entity.components.canvas.is_some() {
+                                (Icon::Canvas, VIOLET)
+                            } else if entity.components.folder {
+                                (Icon::Folder, GOLD)
+                            } else if entity.components.group {
+                                (Icon::Group, GOLD)
+                            } else if entity.components.terrain.is_some() {
+                                (Icon::Terrain, TEAL)
+                            } else if entity.components.decal {
+                                (Icon::Image, VIOLET)
+                            } else if entity.components.curve.is_some() {
+                                (Icon::Curve, GOLD)
+                            } else if entity.components.audio.is_some() {
+                                (Icon::Audio, TEAL)
+                            } else if entity.components.input_binding.is_some() {
+                                (Icon::Keyboard, BLUE)
+                            } else if entity.components.particles.is_some() {
+                                (Icon::Particles, VIOLET)
+                            } else if entity.components.light.is_some() {
+                                (Icon::Sun, GOLD)
+                            } else if entity.components.body.is_some() {
+                                (Icon::Body, TEAL)
+                            } else if entity.is_camera {
+                                (Icon::Camera, RED)
+                            } else if entity.mesh_kind.is_some() {
+                                (Icon::Cube, BLUE)
+                            } else {
+                                (Icon::Empty, TEXT)
+                            };
+                            icons::mark(ui, icon, color);
+                            let response = ui.add(
+                                egui::Button::selectable(
+                                    *state.selected_id == Some(entity.id)
+                                        || state.multiple.contains(&entity.id),
+                                    &entity.name,
+                                )
+                                .sense(egui::Sense::click_and_drag()),
+                            );
+                            response.dnd_set_drag_payload(entity.id);
+                            if response.dnd_hover_payload::<u32>().is_some()
+                                && let Some(child) = response.dnd_release_payload::<u32>()
+                                && !crate::project::descendants(entities, *child)
+                                    .contains(&entity.id)
                                 && let Some(mut updated) =
-                                    entities.iter().find(|e| e.id == source).cloned()
+                                    entities.iter().find(|e| e.id == *child).cloned()
                             {
                                 updated.components.parent = Some(entity.id);
                                 commands.push(UiCommand::UpdateEntity(updated));
-                                ui.data_mut(|d| d.remove::<u32>(pick));
-                            } else {
-                                commands.push(UiCommand::Status(
-                                    "A parent cannot be inside its own subtree".into(),
-                                ));
                             }
-                        } else if response.clicked() || response.secondary_clicked() {
-                            if response.secondary_clicked() && state.multiple.contains(&entity.id) {
+                            let pick = Id::unique("pick-parent");
+                            if let Some(source) = ui.data(|d| d.get_temp::<u32>(pick))
+                                && Some(source) == *state.selected_id
+                                && response.clicked()
+                            {
+                                if !crate::project::descendants(entities, source)
+                                    .contains(&entity.id)
+                                    && let Some(mut updated) =
+                                        entities.iter().find(|e| e.id == source).cloned()
+                                {
+                                    updated.components.parent = Some(entity.id);
+                                    commands.push(UiCommand::UpdateEntity(updated));
+                                    ui.data_mut(|d| d.remove::<u32>(pick));
+                                } else {
+                                    commands.push(UiCommand::Status(
+                                        "A parent cannot be inside its own subtree".into(),
+                                    ));
+                                }
+                            } else if response.clicked() || response.secondary_clicked() {
+                                if response.secondary_clicked()
+                                    && state.multiple.contains(&entity.id)
+                                {
+                                    *state.selected_id = Some(entity.id);
+                                } else {
+                                    editing::choose(
+                                        Some(entity.id),
+                                        state.selected_id,
+                                        state.multiple,
+                                        ui.input(|i| i.modifiers.shift || i.modifiers.command),
+                                    );
+                                }
+                            }
+                            if (entity.mesh_kind.is_some() || entity.components.terrain.is_some())
+                                && let Some(drop) = response.dnd_release_payload::<AssetDrop>()
+                                && (entity.components.terrain.is_none() || drop.0 == Kind::Material)
+                            {
                                 *state.selected_id = Some(entity.id);
-                            } else {
-                                editing::choose(
-                                    Some(entity.id),
-                                    state.selected_id,
-                                    state.multiple,
-                                    ui.input(|i| i.modifiers.shift || i.modifiers.command),
+                                state.assets.apply_drop(
+                                    &drop,
+                                    Some(entity),
+                                    state.catalog,
+                                    commands,
                                 );
                             }
-                        }
-                        if (entity.mesh_kind.is_some() || entity.components.terrain.is_some())
-                            && let Some(drop) = response.dnd_release_payload::<AssetDrop>()
-                            && (entity.components.terrain.is_none() || drop.0 == Kind::Material)
-                        {
-                            *state.selected_id = Some(entity.id);
-                            state
-                                .assets
-                                .apply_drop(&drop, Some(entity), state.catalog, commands);
-                        }
-                        if response.double_clicked() {
-                            if entity.components.canvas.is_some() {
-                                state.assets.open_canvas = Some(entity.id);
-                            } else {
-                                *state.focus_requested = true;
+                            if response.double_clicked() {
+                                if entity.components.canvas.is_some() {
+                                    state.assets.open_canvas = Some(entity.id);
+                                } else {
+                                    *state.focus_requested = true;
+                                }
                             }
-                        }
+                        });
                     });
-                });
-            }
-        });
+                }
+            });
     });
 }
 
@@ -3407,30 +3660,33 @@ fn show_inspector(context: &EguiContext, rect: Rect, state: InspectorState<'_>) 
         });
         ui.separator();
         if assets.terrain_open && mode == EngineMode::Editor {
-            let Some(mut entity) = entities
-                .iter()
-                .find(|e| Some(e.id) == selected_id && e.components.terrain.is_some())
-                .cloned()
-            else {
-                ui.weak("Select a terrain");
-                for e in entities.iter().filter(|e| e.components.terrain.is_some()) {
-                    if ui.button(&e.name).clicked() {
-                        commands.push(UiCommand::SelectTerrain(e.id));
+            egui::ScrollArea::vertical()
+                .id_salt("terrain-properties")
+                .show(ui, |ui| {
+                    let terrain = entities
+                        .iter()
+                        .find(|e| Some(e.id) == selected_id && e.components.terrain.is_some());
+                    assets.terrain_general(ui, terrain.is_none());
+                    ui.separator();
+                    let Some(mut entity) = terrain.cloned() else {
+                        ui.weak("Select a terrain");
+                        for e in entities.iter().filter(|e| e.components.terrain.is_some()) {
+                            if ui.button(&e.name).clicked() {
+                                commands.push(UiCommand::SelectTerrain(e.id));
+                            }
+                        }
+                        return;
+                    };
+                    if entity
+                        .components
+                        .terrain
+                        .as_mut()
+                        .unwrap()
+                        .editor(ui, entity.id, catalog)
+                    {
+                        commands.push(UiCommand::UpdateEntity(entity));
                     }
-                }
-                return;
-            };
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if entity
-                    .components
-                    .terrain
-                    .as_mut()
-                    .unwrap()
-                    .editor(ui, entity.id, catalog)
-                {
-                    commands.push(UiCommand::UpdateEntity(entity));
-                }
-            });
+                });
             return;
         }
         if assets.lighting_open || assets.material_open {
@@ -3452,6 +3708,15 @@ fn show_inspector(context: &EguiContext, rect: Rect, state: InspectorState<'_>) 
                 let name = ui.text_edit_singleline(&mut updated.name);
                 if std::mem::take(rename) {
                     name.request_focus();
+                }
+                if name.has_focus() {
+                    ui.painter().rect_stroke(
+                        name.rect.expand(1.),
+                        4.,
+                        (1.5, TEAL),
+                        egui::StrokeKind::Outside,
+                    );
+                    ui.colored_label(TEAL, "Editing name");
                 }
                 changed |= name.changed();
             });
@@ -3475,8 +3740,12 @@ fn show_inspector(context: &EguiContext, rect: Rect, state: InspectorState<'_>) 
                     "BillboardCanvas"
                 } else if entity.components.decal {
                     "Decal"
-                } else if entity.components.curve.is_some() {
-                    "BezierCurve"
+                } else if let Some(curve) = &entity.components.curve {
+                    match curve.kind {
+                        crate::project::CurveKind::Circle => "CircularCurve",
+                        crate::project::CurveKind::Polyline => "PolylineCurve",
+                        _ => "BezierCurve",
+                    }
                 } else if entity.components.group {
                     "Group"
                 } else if entity.components.canvas.is_some() {
@@ -3536,7 +3805,13 @@ fn show_inspector(context: &EguiContext, rect: Rect, state: InspectorState<'_>) 
                         curve.range = range;
                         changed = true;
                     }
-                    for (i, p) in curve.points.iter_mut().enumerate() {
+                    let count = if curve.kind == crate::project::CurveKind::Circle {
+                        ui.weak("Center and two axis endpoints");
+                        3
+                    } else {
+                        4
+                    };
+                    for (i, p) in curve.points[..count].iter_mut().enumerate() {
                         ui.label(format!("Point {}", i + 1));
                         changed |= edit_vector3(ui, format!("curve{i}"), p);
                     }
@@ -3843,10 +4118,25 @@ fn show_curve(
         .layer_painter(egui::LayerId::background())
         .with_clip_rect(viewport);
     let mut previous = None;
-    for step in 0..=64 {
-        let t = step as f32 / 64.;
+    use crate::project::CurveKind;
+    let count = if curve.kind == CurveKind::Circle {
+        3
+    } else {
+        4
+    };
+    for step in 0..=96 {
+        let t = step as f32 / 96.;
         let s = 1. - t;
         let p = std::array::from_fn(|i| {
+            if curve.kind == CurveKind::Circle {
+                let (sin, cos) = (t * std::f32::consts::TAU).sin_cos();
+                let c = world[0][i];
+                return c + (world[1][i] - c) * cos + (world[2][i] - c) * sin;
+            }
+            if curve.kind == CurveKind::Polyline {
+                let k = (step / 32).min(2);
+                return world[k][i] + (world[k + 1][i] - world[k][i]) * (t * 3. - k as f32);
+            }
             s * s * s * world[0][i]
                 + 3. * s * s * t * world[1][i]
                 + 3. * s * t * t * world[2][i]
@@ -3862,12 +4152,12 @@ fn show_curve(
         return;
     }
     let handles = world.map(|p| project_to_viewport(p, camera, viewport));
-    for pair in handles.windows(2) {
+    for pair in handles[..count].windows(2) {
         if let [Some((a, _)), Some((b, _))] = pair {
             painter.line_segment([*a, *b], egui::Stroke::new(1., VIOLET));
         }
     }
-    for (index, handle) in handles.into_iter().enumerate() {
+    for (index, handle) in handles.into_iter().take(count).enumerate() {
         let Some((center, depth)) = handle else {
             continue;
         };
@@ -3995,7 +4285,7 @@ fn show_gizmo(
     context: &EguiContext,
     viewport: Rect,
     selected: Option<&SceneEntity>,
-    (mode, local, library): (GizmoMode, bool, &HashMap<String, MeshData>),
+    (mode, local, library, posing): (GizmoMode, bool, &HashMap<String, MeshData>, bool),
     camera: EngineCamera,
     active_axis: &mut Option<usize>,
     commands: &mut Vec<UiCommand>,
@@ -4041,7 +4331,8 @@ fn show_gizmo(
     } else {
         1.
     };
-    let world_axis_length = gizmo_axis_world_length(camera, viewport, view_depth) * size;
+    let world_axis_length =
+        gizmo_axis_world_length(camera, viewport, view_depth) * if posing { 0.57 } else { size };
 
     let rotation = if local {
         entity.transform.rotation
@@ -4098,7 +4389,9 @@ fn show_gizmo(
                 *active_axis = pick_gizmo_axis(pointer, center, &ends, &rotation_rings, mode, 11.0);
                 ui.data_mut(|d| d.insert_temp(drag_id, (entity.transform, 0f32)));
             }
-            if let Some(axis) = *active_axis {
+            if let Some(axis) = *active_axis
+                && !posing
+            {
                 let dir = (ends[axis] - center).normalized() * viewport.size().length();
                 painter.line_segment(
                     [center - dir, center + dir],
@@ -4106,6 +4399,28 @@ fn show_gizmo(
                 );
             }
             for axis in 0..3 {
+                if posing {
+                    let stroke = egui::Stroke::new(
+                        if *active_axis == Some(axis) { 2.8 } else { 1.5 },
+                        colors[axis],
+                    );
+                    if mode == GizmoMode::Rotate {
+                        painter.add(egui::Shape::line(rotation_rings[axis].to_vec(), stroke));
+                    } else {
+                        let dir = (ends[axis] - center).normalized();
+                        painter.line_segment([center + dir * 6., ends[axis]], stroke);
+                        if mode == GizmoMode::Scale {
+                            painter.rect_filled(
+                                Rect::from_center_size(ends[axis], Vec2::splat(6.)),
+                                1.,
+                                colors[axis],
+                            );
+                        } else {
+                            painter.circle_filled(ends[axis], 3., colors[axis]);
+                        }
+                    }
+                    continue;
+                }
                 let stroke_width = if *active_axis == Some(axis) { 4.5 } else { 3.0 };
                 match mode {
                     GizmoMode::Move => {
@@ -4187,7 +4502,9 @@ fn show_gizmo(
                     colors[axis],
                 );
             }
-            painter.circle_filled(center, 5.0, Color32::WHITE);
+            if !posing {
+                painter.circle_filled(center, 5.0, Color32::WHITE);
+            }
             if response.dragged_by(egui::PointerButton::Primary) {
                 let (start, mut amount) = ui
                     .data(|d| d.get_temp::<(EngineTransform, f32)>(drag_id))
@@ -5542,18 +5859,21 @@ mod tests {
         editor.studio.edit_canvas(0);
         frame(&mut editor)?;
         frame(&mut editor)?;
-        editor.push_pointer_button(MouseButton::Left, 40., 90., true);
+        editor.click(Pos2::new(54., 68.), false);
+        frame(&mut editor)?;
+        frame(&mut editor)?;
+        editor.push_pointer_button(MouseButton::Left, 51., 138., true);
         frame(&mut editor)?;
         editor
             .pending_events
-            .push(EguiEvent::PointerMoved(Pos2::new(72., 99.)));
+            .push(EguiEvent::PointerMoved(Pos2::new(72., 141.)));
         frame(&mut editor)?;
         editor
             .pending_events
             .push(EguiEvent::PointerMoved(Pos2::new(430., 355.)));
         frame(&mut editor)?;
         editor.push_pointer_button(MouseButton::Left, 430., 355., false);
-        assert!(frame(&mut editor)?.commands.iter().any(|c|matches!(c,UiCommand::UpdateEntity(e) if e.components.canvas.as_ref().unwrap().children[0].kind=="BoxShape")));
+        assert!(frame(&mut editor)?.commands.iter().any(|c|matches!(c,UiCommand::UpdateEntity(e) if e.components.canvas.as_ref().unwrap().children[0].kind=="VectorShape")));
         editor.studio.edit_image("", &manager, "")?;
         let initial = editor.studio.image.as_ref().unwrap().graph.clone();
         frame(&mut editor)?;
@@ -5572,6 +5892,19 @@ mod tests {
         assert_eq!(
             editor.studio.image.as_ref().unwrap().graph.nodes[1].inputs[0],
             Some(0)
+        );
+        for (x, y, pressed) in [
+            (506., 207., Some(true)),
+            (484., 212., None),
+            (455., 385., None),
+            (455., 385., Some(false)),
+        ] {
+            editor.pointer(Pos2::new(x, y), pressed);
+            frame(&mut editor)?;
+        }
+        assert_eq!(
+            editor.studio.image.as_ref().unwrap().graph.nodes[1].inputs[0],
+            None
         );
         Ok(())
     }
@@ -5943,25 +6276,29 @@ mod tests {
         editor.push_pointer_button(MouseButton::Left, center.x + 40., center.y, false);
         assert_eq!(frame(&mut editor)?.selected_entity_id, Some(7));
         frame(&mut editor)?;
-        let drag = |ui: &mut EngineUi, x: f32, point: Pos2| -> Result<UiFrame> {
-            ui.push_pointer_button(MouseButton::Left, x, 967., true);
+        let drag = |ui: &mut EngineUi, path: &str, point: Pos2| -> Result<UiFrame> {
+            let from = ui
+                .context
+                .data(|d| d.get_temp::<Pos2>(Id::unique(("asset-tile-center", path))))
+                .expect("asset tile");
+            ui.push_pointer_button(MouseButton::Left, from.x, from.y, true);
             frame(ui)?;
             ui.pending_events
-                .push(EguiEvent::PointerMoved(Pos2::new(x, 930.)));
+                .push(EguiEvent::PointerMoved(from - Vec2::new(0., 37.)));
             frame(ui)?;
             ui.pending_events.push(EguiEvent::PointerMoved(point));
             frame(ui)?;
             ui.push_pointer_button(MouseButton::Left, point.x, point.y, false);
             frame(ui)
         };
-        let dropped = drag(&mut editor, 985., center + Vec2::new(170., 0.))?;
+        let dropped = drag(&mut editor, "Test.obj", center + Vec2::new(170., 0.))?;
         assert!(dropped.commands.iter().any(|c| {
             matches!(c, UiCommand::AddEntity(e)
                 if e.mesh_kind.as_deref()==Some("asset:Test.obj") && e.transform.position[0]>0.)
         }));
         editor.select(Some(7));
         frame(&mut editor)?;
-        let assigned = drag(&mut editor, 985., Pos2::new(1710., 222.))?;
+        let assigned = drag(&mut editor, "Test.obj", Pos2::new(1710., 222.))?;
         assert!(assigned.commands.iter().any(|c| {
             matches!(c,UiCommand::UpdateEntity(e) if e.mesh_kind.as_deref()==Some("asset:Test.obj"))
         }));
@@ -5970,7 +6307,7 @@ mod tests {
             Pos2::new(1720., 274.),
             Pos2::new(80., 138.),
         ] {
-            let frame = drag(&mut editor, 1200., point)?;
+            let frame = drag(&mut editor, "Test.mat", point)?;
             assert!(frame.commands.iter().any(|c|matches!(c,UiCommand::UpdateEntity(e) if e.appearance.material.as_deref()==Some("Test.mat"))),"material drop at {point:?}");
         }
         Ok(())

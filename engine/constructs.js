@@ -134,10 +134,13 @@ const materialRecord = key => {
   if (!mat) throw Error("Unknown runtime material");
   return mat;
 };
-function setUniform(key,slot,components) {
-  const m = materialRecord(key);
+function uniformIndex(m,slot) {
   const index = typeof slot === "string" ? m.names?.indexOf(slot) : slot;
   if (!Number.isInteger(index) || index < 0 || index >= 16) throw RangeError("Unknown uniform slot");
+  return index;
+}
+function setUniform(key,slot,components) {
+  const m=materialRecord(key), index=uniformIndex(m,slot);
   const values = Array.from(components);
   if (!values.length || values.length > 4 || !values.every(Number.isFinite)) throw TypeError("Expected finite uniform values");
   while(values.length<4) values.push(0);
@@ -147,6 +150,18 @@ function setUniform(key,slot,components) {
 }
 const Material = Object.freeze({MapSlot:enumOf(mapSlots),Filter:enumOf(["Nearest","Bilinear","Trilinear"]),
 Surface:enumOf(["Standard","Cloud","Water","Grass"]),
+  Load(path) {
+    const {names=[],uniforms=[],source,shader,...settings}=JSON.parse(__projectIO("material",path));
+    const key=Material.Create({...settings,names,...(source?{source}:{}),...(shader?{shader}:{})});
+    materialRecord(key).uniforms=uniforms;
+    return key;
+  },
+  GetVector(key,slot){
+    const m=materialRecord(key);
+    const index=uniformIndex(m,slot);
+    return (m.uniforms?.[index]??[0,0,0,0]).slice();
+  },
+  GetFloat(key,slot){return Material.GetVector(key,slot)[0];},
   Create({name, names=[], maps={}, ...options}={}) {
     if (!Array.isArray(names) || names.length>16 || !names.every(v=>typeof v==="string" && v.length) || new Set(names).size!==names.length)
       throw Error("Specify up to 16 unique uniform names");

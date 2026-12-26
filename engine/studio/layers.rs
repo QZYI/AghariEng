@@ -6,6 +6,10 @@ struct Drag(Vec<usize>);
 #[derive(Default)]
 pub struct Layers {
     pub motion_open: bool,
+    pub tool: canvas::vector::Tool,
+    pub stroke: Vec<Pos2>,
+    pub simplify: f32,
+    pub boolean_action: Option<&'static str>,
     pub marquee_start: Option<Pos2>,
     pub pan: Vec2,
     pub snap: bool,

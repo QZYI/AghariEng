@@ -117,6 +117,8 @@ pub struct Element {
     pub locked: bool,
     #[serde(rename = "disabled")]
     pub disabled: bool,
+    #[serde(rename = "hitTest")]
+    pub hit_test: bool,
     #[serde(rename = "clip")]
     pub clip: bool,
     #[serde(rename = "zIndex")]
@@ -326,7 +328,7 @@ fn outline(
     painter.add(mesh);
 }
 
-pub const KINDS: [&str; 24] = [
+const STORED_KINDS: [&str; 24] = [
     "BoxShape",
     "VectorShape",
     "ImageMask",
@@ -352,6 +354,26 @@ pub const KINDS: [&str; 24] = [
     "SizeConstraint",
     "AspectConstraint",
 ];
+pub const KINDS: [&str; 18] = [
+    "VectorShape",
+    "ImageMask",
+    "TextSpace",
+    "Button",
+    "UILayout",
+    "ScrollableShape",
+    "Progress",
+    "TextInput",
+    "Slider",
+    "Toggle",
+    "Checkbox",
+    "Dropdown",
+    "HorizontalScroll",
+    "Divider",
+    "BooleanGroup",
+    "VectorMask",
+    "SizeConstraint",
+    "AspectConstraint",
+];
 impl Default for Element {
     fn default() -> Self {
         Self {
@@ -367,6 +389,7 @@ impl Default for Element {
             visible: true,
             locked: false,
             disabled: false,
+            hit_test: false,
             clip: false,
             z_index: 0,
             tab_index: 0,
@@ -409,7 +432,7 @@ impl Default for Element {
             stroke_align: Default::default(),
             miter_limit: 4.,
             id: String::new(),
-            kind: "BoxShape".into(),
+            kind: "VectorShape".into(),
             x: 0.,
             y: 0.,
             width: 180.,
@@ -419,7 +442,7 @@ impl Default for Element {
             font: FONTS[0].into(),
             size: 22.,
             image: String::new(),
-            points: vec![[0., 0.], [1., 0.], [0.8, 1.], [0., 1.]],
+            points: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
             horizontal: false,
             gap: 10.,
             value: 0.6,
@@ -435,7 +458,7 @@ impl Canvas {
                     c.validate(&crate::motion::HUD)?;
                 }
                 ensure!(
-                    KINDS.contains(&e.kind.as_str()),
+                    STORED_KINDS.contains(&e.kind.as_str()),
                     "Unknown UI element {}",
                     e.kind
                 );
@@ -449,6 +472,8 @@ impl Canvas {
                         .iter()
                         .all(|v| v.is_finite() && *v > 0. && *v <= 32768.)
                         && (0.0..=1.).contains(&e.opacity)
+                        && e.blur.is_finite()
+                        && e.blur >= 0.
                         && e.min_size
                             .iter()
                             .zip(e.max_size)
@@ -645,6 +670,140 @@ impl Images {
 fn cross(a: Vec2, b: Vec2) -> f32 {
     a.x * b.y - a.y * b.x
 }
+
+// Rasterize the actual contours into premultiplied RGBA before filtering.
+// Include transparent padding so the blur extends on both sides of the edge.
+struct BlurInput<'a> {
+    rings: &'a [&'a [Pos2]],
+    rect: Rect,
+    pivot: Pos2,
+    sigma: f32,
+    fill: Color32,
+    image: Option<&'a Cached>,
+}
+fn blurred(ui: &Ui, painter: &egui::Painter, id: egui::Id, e: &Element, input: BlurInput<'_>) {
+    let BlurInput {
+        rings,
+        rect,
+        pivot,
+        sigma,
+        fill,
+        image,
+    } = input;
+    let mut bounds = Rect::NOTHING;
+    for ring in rings {
+        for &p in *ring {
+            bounds.extend_with(p);
+        }
+    }
+    if !bounds.is_positive() || !bounds.is_finite() {
+        return;
+    }
+    let sigma = sigma.clamp(0.35, 512.);
+    let bounds = bounds.expand((sigma * 3.).ceil() + 1.);
+    let scale = (512. / bounds.size().max_elem()).min(8. / sigma).min(1.);
+    let [w, h] = [bounds.width(), bounds.height()].map(|v| (v * scale).ceil().max(1.) as u32);
+    let id = id.with("layer-blur");
+    let sig = egui::Id::unique((
+        w,
+        h,
+        sigma.to_bits(),
+        fill.to_array(),
+        format!("{:?}{:?}{:?}{:?}", e.fills, e.effect, e.blend, e.tint),
+        e.rotation.to_bits(),
+        e.image.as_str(),
+        image.map(|v| (v.tex.id(), v.last.to_bits())),
+        <[f32; 2]>::from(rect.min - bounds.min).map(f32::to_bits),
+        <[f32; 2]>::from(rect.size()).map(f32::to_bits),
+        rings
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|&p| <[f32; 2]>::from(p - bounds.min).map(|v| (v * 16.).round() as i32))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>(),
+    ));
+    let mut entry = ui.data(|d| d.get_temp::<(egui::Id, TextureHandle)>(id));
+    if entry.as_ref().is_none_or(|(old, _)| *old != sig) {
+        let mut pixels = image::RgbaImage::new(w, h);
+        let mut cuts = Vec::new();
+        let inv = egui::emath::Rot2::from_angle(-e.rotation);
+        for y in 0..h {
+            let sy = bounds.top() + (y as f32 + 0.5) / scale;
+            cuts.clear();
+            for ring in rings {
+                let Some(mut a) = ring.last().copied() else {
+                    continue;
+                };
+                for &b in *ring {
+                    if (a.y > sy) != (b.y > sy) {
+                        cuts.push(a.x + (sy - a.y) * (b.x - a.x) / (b.y - a.y));
+                    }
+                    a = b;
+                }
+            }
+            cuts.sort_by(f32::total_cmp);
+            for span in cuts.as_chunks::<2>().0 {
+                let edge = |x: f32| (((x - bounds.left()) * scale).round() as u32).min(w);
+                for x in edge(span[0])..edge(span[1]) {
+                    let p = egui::pos2(bounds.left() + (x as f32 + 0.5) / scale, sy);
+                    let uv = (pivot + inv * (p - pivot) - rect.min)
+                        / rect.size().max(Vec2::splat(0.001));
+                    let mut c = if let Some(source) = image.and_then(|v| v.source.as_ref()) {
+                        let [r, g, b, a] = source
+                            .get_pixel(
+                                ((uv.x * source.width() as f32) as u32).min(source.width() - 1),
+                                ((uv.y * source.height() as f32) as u32).min(source.height() - 1),
+                            )
+                            .0;
+                        e.colorize(Color32::from_rgba_unmultiplied(r, g, b, a), true)
+                    } else if e.fills.is_empty() {
+                        fill
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    for f in &e.fills {
+                        let d = uv - Vec2::splat(0.5);
+                        let axis = Vec2::angled(f.angle);
+                        let t = if f.radial {
+                            d.length() * 2.
+                        } else {
+                            0.5 + d.dot(axis) / (axis.x.abs() + axis.y.abs())
+                        };
+                        let top = e.colorize(
+                            rgba(f.color)
+                                .lerp_to_gamma(rgba(f.end.unwrap_or(f.color)), t.clamp(0., 1.)),
+                            true,
+                        );
+                        let under = c.gamma_multiply(1. - top.a() as f32 / 255.);
+                        let out = std::array::from_fn(|i| {
+                            top.to_array()[i].saturating_add(under.to_array()[i])
+                        });
+                        let [r, g, b, a] = out;
+                        c = Color32::from_rgba_premultiplied(r, g, b, a);
+                    }
+                    pixels.put_pixel(x, y, image::Rgba(c.to_array()));
+                }
+            }
+        }
+        let pixels = image::imageops::blur(&pixels, sigma * scale);
+        let data =
+            egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pixels.as_raw());
+        let tex = ui
+            .ctx()
+            .load_texture("Layer blur", data, Default::default());
+        ui.data_mut(|d| d.insert_temp(id, (sig, tex.clone())));
+        entry = Some((sig, tex));
+    }
+    painter.image(
+        entry.unwrap().1.id(),
+        bounds,
+        Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+        Color32::WHITE,
+    );
+}
+
 fn polygon(points: &[Pos2]) -> Vec<u32> {
     if points.len() == 4
         && (0..4).all(|i| {
@@ -670,12 +829,14 @@ pub struct View<'a> {
     pub images: &'a mut Images,
     pub assets: &'a AssetManager,
     pub editing: bool,
+    pub tool: vector::Tool,
     pub selected: &'a mut Vec<usize>,
     pub click: Option<String>,
     pub changes: Vec<(String, serde_json::Value)>,
     pub changed: bool,
     pub moved: bool,
     pub bounds: HashMap<Vec<usize>, Rect>,
+    pub frames: HashMap<Vec<usize>, Rect>,
     pub scale: f32,
 }
 fn constraints(e: &Element, extra: Vec2) -> Rect {
@@ -696,10 +857,11 @@ fn constraints(e: &Element, extra: Vec2) -> Rect {
 }
 impl Element {
     fn interactive(&self) -> bool {
-        matches!(
-            self.kind.as_str(),
-            "TextInput" | "Slider" | "Toggle" | "Checkbox" | "Dropdown" | "Button"
-        )
+        self.hit_test
+            || matches!(
+                self.kind.as_str(),
+                "TextInput" | "Slider" | "Toggle" | "Checkbox" | "Dropdown" | "Button"
+            )
     }
 }
 impl View<'_> {
@@ -787,13 +949,10 @@ impl View<'_> {
         }
         if self.editing
             && ui.is_enabled()
-            && let Some(&rect) = self.bounds.get(self.selected)
+            && let Some(&rect) = self.frames.get(self.selected)
             && let Some(e) = canvas.at(self.selected)
             && !e.locked
-            && !matches!(
-                e.kind.as_str(),
-                "ImageMask" | "SizeConstraint" | "AspectConstraint"
-            )
+            && !matches!(e.kind.as_str(), "SizeConstraint" | "AspectConstraint")
         {
             // Paint and hit-test the handles last, even if a later sibling overlaps them.
             let painter = ui.painter_at(ui.clip_rect());
@@ -808,8 +967,17 @@ impl View<'_> {
                     egui::Sense::drag(),
                 );
                 if !ui.input(|i| i.pointer.primary_down()) || r.dragged() {
-                    painter.circle_filled(p, 4.5, Color32::WHITE);
-                    painter.circle_stroke(p, 5., Stroke::new(1., Color32::LIGHT_BLUE));
+                    painter.rect_filled(
+                        Rect::from_center_size(p, Vec2::splat(8.)),
+                        1.,
+                        crate::icons::BLUE,
+                    );
+                    painter.rect_stroke(
+                        Rect::from_center_size(p, Vec2::splat(9.)),
+                        1.,
+                        (1., Color32::WHITE),
+                        egui::StrokeKind::Inside,
+                    );
                 }
                 r.on_hover_text(match k {
                     300 => "Rotate about pivot",
@@ -866,8 +1034,10 @@ impl View<'_> {
                     self.changed = true;
                 }
             }
-            if matches!(e.kind.as_str(), "VectorShape" | "VectorMask") {
-                self.changed |= vector::edit(ui, id, e, rect, pivot, &painter);
+            if matches!(e.kind.as_str(), "VectorShape" | "VectorMask")
+                && matches!(self.tool, vector::Tool::Points | vector::Tool::Bend)
+            {
+                self.changed |= vector::edit(ui, id, e, rect, pivot, &painter, self.tool);
             } else {
                 for (index, dirs) in [
                     [-1., -1.],
@@ -940,11 +1110,44 @@ impl View<'_> {
         let size = frame.size() * Vec2::from(e.scale) * s;
         let rect = Rect::from_min_size(pivot - Vec2::from(e.pivot) * size, size);
         let rot = egui::emath::Rot2::from_angle(e.rotation);
-        self.bounds.insert(path.clone(), rect);
-        if matches!(
+        let vector = matches!(
             e.kind.as_str(),
-            "ImageMask" | "SizeConstraint" | "AspectConstraint"
-        ) {
+            "VectorShape" | "VectorMask" | "BooleanGroup"
+        );
+        let vector_path = vector.then(|| vector::path(e, rect));
+        let geometry = vector_path.as_ref().map(|points| {
+            let regions = vector::regions(e, rect, pivot, points);
+            let rotated = points
+                .iter()
+                .map(|&p| pivot + rot * (p - pivot))
+                .collect::<Vec<_>>();
+            let rings = regions.as_ref().map_or_else(
+                || vec![rotated.as_slice()],
+                |v| v.iter().flatten().map(Vec::as_slice).collect(),
+            );
+            let bounds = rings
+                .iter()
+                .flat_map(|r| r.iter())
+                .fold(Rect::NOTHING, |mut b, &p| {
+                    b.extend_with(p);
+                    b
+                });
+            let pad = if self.editing { 4.0 } else { 0.0 }
+                + e.strokes
+                    .iter()
+                    .map(|p| p.width)
+                    .fold(e.stroke_width, f32::max)
+                    * s
+                    * 0.5;
+            let hit = ui
+                .input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos()))
+                .is_some_and(|p| vector::hit(&rings, p, pad));
+            (bounds.expand(pad), hit, regions)
+        });
+        let bounds = geometry.as_ref().map_or(rect, |g| g.0);
+        self.bounds.insert(path.clone(), bounds);
+        self.frames.insert(path.clone(), rect);
+        if matches!(e.kind.as_str(), "SizeConstraint" | "AspectConstraint") {
             return;
         }
         let mut painter = ui.painter().with_clip_rect(clip);
@@ -955,19 +1158,25 @@ impl View<'_> {
             Color32::from_rgba_unmultiplied(e.color[0], e.color[1], e.color[2], e.color[3]);
         let enabled = !e.disabled;
         let mut focused = false;
-        if (self.editing && !e.locked)
+        if geometry.as_ref().is_none_or(|g| {
+            g.1 || ui.ctx().is_being_dragged(id)
+                || ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.pointer.hover_pos().is_none())
+        }) && ((self.editing && !e.locked)
             || (!self.editing
                 && enabled
                 && e.interactive()
-                && !matches!(e.kind.as_str(), "TextInput" | "Dropdown"))
+                && !matches!(e.kind.as_str(), "TextInput" | "Dropdown")))
         {
-            let response = ui.interact(rect.intersect(clip), id, egui::Sense::click_and_drag());
+            let response = ui.interact(bounds.intersect(clip), id, egui::Sense::click_and_drag());
             focused = response.has_focus();
             if self.editing {
                 if response.clicked() || response.drag_started() || response.secondary_clicked() {
                     self.selected.clone_from(&path);
                 }
-                if response.dragged() && !layout {
+                if response.double_clicked() && vector {
+                    self.tool = vector::Tool::Points;
+                }
+                if response.dragged() && !layout && (!vector || self.tool == vector::Tool::Move) {
                     let delta = response.drag_delta() / s;
                     e.x += delta.x;
                     e.y += delta.y;
@@ -1058,7 +1267,7 @@ impl View<'_> {
                             * if i % 2 == 0 { 0.5 } else { 0.23 }
                 })
                 .collect(),
-            "VectorShape" | "VectorMask" => vector::path(e, rect),
+            "VectorShape" | "VectorMask" => vector_path.unwrap(),
             "Ellipse" | "EllipseMask" => (0..segments)
                 .map(|i| {
                     rect.center()
@@ -1077,7 +1286,7 @@ impl View<'_> {
                 s,
             ),
         };
-        let regions = vector::regions(e, rect, pivot, &points);
+        let regions = geometry.map_or_else(|| vector::regions(e, rect, pivot, &points), |g| g.2);
         for p in &mut points {
             *p = pivot + rot * (*p - pivot);
         }
@@ -1090,26 +1299,65 @@ impl View<'_> {
             for effect in e.shadows.iter().filter(|v| !v.inner) {
                 shadow(&painter, points, effect, s);
             }
-            if e.blur > 0. {
-                shadow(
-                    &painter,
-                    points,
-                    &Shadow {
-                        offset: [0.; 2],
-                        color: e.color,
-                        blur: e.blur,
-                        inner: false,
-                    },
-                    s,
-                );
-            }
         }
+        let image_container = !matches!(
+            e.kind.as_str(),
+            "UILayout" | "ScrollableShape" | "HorizontalScroll"
+        );
         let key = e
             .children
             .iter()
-            .find(|c| c.visible && c.kind == "ImageMask")
+            .find(|c| image_container && c.visible && c.kind == "ImageMask")
             .map_or(e.image.as_str(), |c| c.image.as_str());
-        if !key.is_empty()
+        // UVs follow the actual, unrotated curve bounds. Handles can
+        // pull an edge far beyond the element's original layout box.
+        let image_rect = if !key.is_empty()
+            && (!e.points.is_empty() || !e.contours.is_empty() || e.kind == "BooleanGroup")
+        {
+            let mut extent = Rect::NOTHING;
+            for ring in &rings {
+                for &p in *ring {
+                    extent.extend_with(pivot + rot.inverse() * (p - pivot));
+                }
+            }
+            if extent.is_positive() && extent.is_finite() {
+                extent
+            } else {
+                rect
+            }
+        } else {
+            rect
+        };
+        let use_blur = e.blur > 0.
+            && (!key.is_empty()
+                || !e.fills.is_empty()
+                || matches!(
+                    e.kind.as_str(),
+                    "VectorShape"
+                        | "BooleanGroup"
+                        | "Ellipse"
+                        | "Star"
+                        | "BoxShape"
+                        | "Button"
+                        | "ImageMask"
+                        | "Image"
+                ));
+        if use_blur && (key.is_empty() || self.images.get(ui, self.assets, key).is_ok()) {
+            blurred(
+                ui,
+                &painter,
+                id,
+                e,
+                BlurInput {
+                    rings: &rings,
+                    rect: image_rect,
+                    pivot,
+                    sigma: e.blur * s * 0.5,
+                    fill,
+                    image: self.images.cache.get(key),
+                },
+            );
+        } else if !key.is_empty()
             || (e.fills.is_empty()
                 && matches!(
                     e.kind.as_str(),
@@ -1119,6 +1367,7 @@ impl View<'_> {
                         | "Ellipse"
                         | "Button"
                         | "Image"
+                        | "ImageMask"
                         | "Star"
                 ))
         {
@@ -1139,8 +1388,8 @@ impl View<'_> {
             let sample = |p: Pos2| {
                 (
                     if texture.is_some() {
-                        ((pivot + rot.inverse() * (p - pivot) - rect.min)
-                            / rect.size().max(Vec2::splat(0.001)))
+                        ((pivot + rot.inverse() * (p - pivot) - image_rect.min)
+                            / image_rect.size().max(Vec2::splat(0.001)))
                         .to_pos2()
                     } else {
                         egui::epaint::WHITE_UV
@@ -1168,7 +1417,8 @@ impl View<'_> {
             }
             painter.add(mesh);
             if texture.is_some() && e.pixel_pen() {
-                self.images.pixel_outline(&painter, key, e, rect, pivot, s);
+                self.images
+                    .pixel_outline(&painter, key, e, image_rect, pivot, s);
             }
             if !key.is_empty() && texture.is_none() {
                 painter.text(
@@ -1180,7 +1430,7 @@ impl View<'_> {
                 );
             }
         }
-        for f in &e.fills {
+        for f in e.fills.iter().filter(|_| !use_blur) {
             fill_mesh(&painter, &points, rect, pivot, e, f, compound.as_ref());
         }
         for &points in &rings {
@@ -1382,6 +1632,9 @@ impl View<'_> {
         let extra = frame.size() - vec2(e.width, e.height);
         for i in order {
             let c = &mut e.children[i];
+            if image_container && c.kind == "ImageMask" {
+                continue;
+            }
             let mut child = path.clone();
             child.push(i);
             if (e.kind == "BooleanGroup" && vector::operand(c)

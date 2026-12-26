@@ -18,7 +18,13 @@ type ContactCallback = (
   hit: ContactHit,
 ) => void;
 declare const Viewport: typeof Debug.Viewport;
-interface EventChannels {}
+interface EventChannels {
+  "frame:begin":number;
+  "frame:end":number;
+  "scene:ready":string;
+  "construct:removed":Construct;
+  contact:{other:Construct;phase:ContactPhase;info:ContactHit};
+}
 declare const Component: {
   readonly Skeleton: "skeleton";
   readonly Animator: "animator";
@@ -173,28 +179,36 @@ declare class Random {
   Range(min: number, max: number): number;
   NextInt(min: number, max: number): number;
 }
+interface EventOptions<T> {
+  priority?: number;
+  filter?: (payload:T, source:Construct | typeof Scene)=>boolean;
+}
 interface EventSourceAPI {
+  ListenerCount(channel:string):number;
+  Bubble<T=unknown>(channel:string,payload?:T):void;
+  Broadcast<T=unknown>(channel:string,payload?:T,query?:QueryOptions):void;
   On<K extends keyof EventChannels>(
     channel: K,
-    callback: (payload: EventChannels[K]) => void,
+    callback: (payload: EventChannels[K], source:Construct | typeof Scene) => void, options?:EventOptions<EventChannels[K]>,
   ): () => void;
   Once<K extends keyof EventChannels>(
     channel: K,
-    callback: (payload: EventChannels[K]) => void,
+    callback: (payload: EventChannels[K], source:Construct | typeof Scene) => void, options?:EventOptions<EventChannels[K]>,
   ): () => void;
   Emit<K extends keyof EventChannels>(
     channel: K,
     payload: EventChannels[K],
   ): void;
-  On<T = unknown>(channel: string, callback: (payload: T) => void): () => void;
+  On<T = unknown>(channel: string, callback: (payload: T, source:Construct | typeof Scene) => void, options?:EventOptions<T>): () => void;
   Once<T = unknown>(
     channel: string,
-    callback: (payload: T) => void,
+    callback: (payload: T, source:Construct | typeof Scene) => void, options?:EventOptions<T>,
   ): () => void;
   Emit<T = unknown>(channel: string, payload?: T): void;
 }
 interface QueryOptions {
   layer?: number;
+  annotations?: Record<string, ConstructProperty>;
   properties?: Record<string, ConstructProperty>;
   component?: ComponentType;
   group?: Construct | string | number | boolean;
@@ -213,6 +227,8 @@ interface CastOptions {
 interface Searches {
   FindById(id: number): Construct | null;
   FindByName(name: string): Construct | null;
+  FindByAnnotation(name: string,value?: ConstructProperty): Construct | null;
+  FindAllByAnnotation(name: string,value?: ConstructProperty): Construct[];
   FindByProperty(name: string, value?: ConstructProperty): Construct | null;
   FindAllByProperty(name: string, value?: ConstructProperty): Construct[];
   FindFirst(predicate: (entity: Construct) => boolean): Construct | null;
@@ -334,8 +350,10 @@ declare class Transform {
 type CurvePoint = [number, number, number];
 type CurvePoints = [CurvePoint, CurvePoint, CurvePoint, CurvePoint];
 interface BezierCurveData {
+  readonly kind: "Bezier" | "Circle" | "Polyline";
   points: CurvePoints;
   range: [number, number];
+  SampleProgress(progress: number): Vector3;
   Sample(value: number): Vector3;
 }
 
@@ -467,6 +485,7 @@ declare class Construct {
     transforms?: Transform[],
   ): MeshConstruct & { Instances: Transform[] };
   Instances: Transform[] | null;
+  readonly Annotations: Record<string, ConstructProperty>;
   Properties: Record<string, ConstructProperty>;
   readonly IsFolder: boolean;
   AudioSource: import("@engine/audio").Source | null;
@@ -524,13 +543,16 @@ declare class Construct {
     height?: number,
   ): Construct & { Canvas: import("@engine/ui").CanvasData };
   static Decal(name?: string, material?: string | null): MeshConstruct;
+  static CircularCurve(name?:string,radius?:number,range?:[number,number]): ReturnType<typeof Construct.BezierCurve>;
+  static PolylineCurve(name?:string,points?:[Vec3,Vec3,Vec3,Vec3],range?:[number,number]): ReturnType<typeof Construct.BezierCurve>;
   static BezierCurve(
     name?: string,
     points?: [Vec3, Vec3, Vec3, Vec3],
     range?: [number, number],
   ): Construct & {
     readonly Curve: BezierCurveData;
-    Sample(value: number): Vector3;
+    SampleProgress(progress: number): Vector3;
+  Sample(value: number): Vector3;
   };
   constructor(Name: string);
   readonly Id: number;
@@ -637,11 +659,23 @@ interface SceneStore {
   Set(key: string, value: unknown): void;
   Remove(key: string): void;
 }
+declare module "@engine/ILoveFunStuff" {
+  export function Spirograph(turns:number,lobes?:number,depth?:number):Vector3;
+  export function Confetti(seconds:number,count?:number,seed?:number):Vector3[];
+  export function Scramble(text:string,progress:number,frame?:number):string;
+}
+declare const ILoveFunStuff: typeof import("@engine/ILoveFunStuff");
 declare module "@engine/os" {
+  export function SetWindowSize(width:number,height:number):void;
+  export function SetFullscreen(enabled:boolean):void;
+  export function MonotonicTime():number;
+  export function GetWindowInfo():{width:number;height:number;pixelDensity:number;focused:boolean;fullscreen:boolean;minimized:boolean;maximized:boolean};
+  export function DateTime(seconds?:number,utc?:boolean):{year:number;month:number;day:number;weekday:number;hour:number;minute:number;second:number;offsetMinutes:number};
   export function GetInfo(): {
     platform: string;
     architecture: string;
     processors: number;
+    family:string; pointerBits:number; debug:boolean; engineVersion:string;
   };
   export function UnixTime(): number;
   export function SetWindowTitle(title: string): void;
@@ -664,6 +698,12 @@ declare const Scene: Searches &
     ): () => void;
     readonly Entities: readonly Construct[];
     UsedCamera: Camera | null;
+    /** Main 3D render target in pixels. Screen coordinates still use Camera.ScreenResolution. */
+    readonly RenderResolution: Readonly<{ Width: number; Height: number }>;
+    /** Fix the 3D resolution until reset, scene switch or Stop. Each dimension must be an integer from 1 to 4096. */
+    SetRenderResolution(width: number, height: number): void;
+    /** Follow the physical viewport size again. */
+    ResetRenderResolution(): void;
     AssetStreaming: boolean;
     TimeScale: number;
     Paused: boolean;
@@ -746,6 +786,9 @@ declare module "@engine/material" {
     tiling?: number;
     displacement?: number;
   }
+  export function Load(path:string):string;
+  export function GetVector(key:string,slot:string|number):[number,number,number,number];
+  export function GetFloat(key:string,slot:string|number):number;
   export function Create(options?: MaterialOptions): string;
   export function SetFloat(
     key: string,
@@ -1140,6 +1183,13 @@ declare module "@engine/nodeImage" {
     readonly EdgeDetect: "EdgeDetect";
     readonly Dilate: "Dilate";
     readonly Erode: "Erode";
+    readonly TileNoise: "TileNoise";
+    readonly HeightNormal: "HeightNormal";
+    readonly ErodeAlpha: "ErodeAlpha";
+    readonly DilateAlpha: "DilateAlpha";
+    readonly Over: "Over";
+    readonly Screen: "Screen";
+    readonly Overlay: "Overlay";
     readonly Bricks: "Bricks";
     readonly Hexagon: "Hexagon";
     readonly Tiles: "Tiles";
@@ -1223,6 +1273,13 @@ declare module "@engine/nodeImage" {
     | "EdgeDetect"
     | "Dilate"
     | "Erode"
+    | "TileNoise"
+    | "HeightNormal"
+    | "ErodeAlpha"
+    | "DilateAlpha"
+    | "Over"
+    | "Screen"
+    | "Overlay"
     | "Bricks"
     | "Hexagon"
     | "Tiles"
@@ -1305,6 +1362,13 @@ declare module "@engine/nodeImage" {
     type EdgeDetect = "EdgeDetect";
     type Dilate = "Dilate";
     type Erode = "Erode";
+    type TileNoise = "TileNoise";
+    type HeightNormal = "HeightNormal";
+    type ErodeAlpha = "ErodeAlpha";
+    type DilateAlpha = "DilateAlpha";
+    type Over = "Over";
+    type Screen = "Screen";
+    type Overlay = "Overlay";
     type Bricks = "Bricks";
     type Hexagon = "Hexagon";
     type Tiles = "Tiles";
@@ -1411,22 +1475,17 @@ declare module "@engine/ui" {
   export type Cursor = "Pointer" | "Text" | "Grab" | "Crosshair" | "Default";
   export const Cursor: EnumValues<Cursor>;
   export const Kind: {
-    readonly Ring: "Ring";
     readonly Divider: "Divider";
-    readonly Star: "Star";
-    readonly BoxShape: "BoxShape";
     readonly VectorShape: "VectorShape";
     readonly AspectConstraint: "AspectConstraint";
     readonly SizeConstraint: "SizeConstraint";
     readonly VectorMask: "VectorMask";
-    readonly EllipseMask: "EllipseMask";
     readonly BooleanGroup: "BooleanGroup";
     readonly ImageMask: "ImageMask";
     readonly TextSpace: "TextSpace";
     readonly Button: "Button";
     readonly UILayout: "UILayout";
     readonly ScrollableShape: "ScrollableShape";
-    readonly Ellipse: "Ellipse";
     readonly Progress: "Progress";
     readonly TextInput: "TextInput";
     readonly Slider: "Slider";
@@ -1434,50 +1493,38 @@ declare module "@engine/ui" {
     readonly Checkbox: "Checkbox";
     readonly Dropdown: "Dropdown";
     readonly HorizontalScroll: "HorizontalScroll";
-    readonly Image: "Image";
   };
   export type Kind =
-    | "Star"
-    | "Ring"
     | "Divider"
-    | "BoxShape"
     | "VectorShape"
     | "AspectConstraint"
     | "SizeConstraint"
     | "VectorMask"
-    | "EllipseMask"
     | "BooleanGroup"
     | "ImageMask"
     | "TextSpace"
     | "Button"
     | "UILayout"
     | "ScrollableShape"
-    | "Ellipse"
     | "Progress"
     | "TextInput"
     | "Slider"
     | "Toggle"
     | "Checkbox"
     | "Dropdown"
-    | "HorizontalScroll"
-    | "Image";
+    | "HorizontalScroll";
   export namespace Kind {
-    type Ring = "Ring";
     type Divider = "Divider";
-    type Star = "Star";
-    type BoxShape = "BoxShape";
     type VectorShape = "VectorShape";
     type AspectConstraint = "AspectConstraint";
     type SizeConstraint = "SizeConstraint";
     type VectorMask = "VectorMask";
-    type EllipseMask = "EllipseMask";
     type BooleanGroup = "BooleanGroup";
     type ImageMask = "ImageMask";
     type TextSpace = "TextSpace";
     type Button = "Button";
     type UILayout = "UILayout";
     type ScrollableShape = "ScrollableShape";
-    type Ellipse = "Ellipse";
     type Progress = "Progress";
     type TextInput = "TextInput";
     type Slider = "Slider";
@@ -1485,7 +1532,6 @@ declare module "@engine/ui" {
     type Checkbox = "Checkbox";
     type Dropdown = "Dropdown";
     type HorizontalScroll = "HorizontalScroll";
-    type Image = "Image";
   }
   export const Font: {
     readonly Inter: "Inter";
@@ -1626,6 +1672,7 @@ declare module "@engine/ui" {
     strokeWidth?: number;
     strokeAlign?: StrokeAlign;
     miterLimit?: number;
+    preset?: "Rectangle" | "Oval" | "Star" | "Ring";
     points?: [number, number][];
     handles?: [[number, number], [number, number]][];
     contours?: [number, number][][];
@@ -1636,6 +1683,7 @@ declare module "@engine/ui" {
     visible?: boolean;
     locked?: boolean;
     disabled?: boolean;
+    hitTest?: boolean;
     clip?: boolean;
     zIndex?: number;
     tabIndex?: number;
@@ -1873,7 +1921,7 @@ declare module "@engine/animation" {
     time: number;
     value: number;
     interpolation?: Interpolation;
-    easing?: Easing;
+    easing?: Easing | {Bezier:[number,number,number,number]};
     incoming?: number;
     outgoing?: number;
   }
@@ -1920,6 +1968,7 @@ declare module "@engine/animation" {
     readonly IsSkeleton: true;
     readonly Bones: Bone[];
     AddBone(name: string, parent?: Construct, position?: Vec3): Bone;
+    TrackIK(chain:Bone[], target:Vec3 | Construct, options?:{iterations?:number;tolerance?:number}):()=>void;
     SolveIK(
       chain: Bone[],
       target: Vec3,
@@ -1951,3 +2000,34 @@ type Skeleton = import("@engine/animation").Skeleton;
 declare const Animator: typeof import("@engine/animation").Animator;
 declare const Bone: typeof import("@engine/animation").Bone;
 declare const Skeleton: typeof import("@engine/animation").Skeleton;
+
+declare module "@engine/web" {
+  export const Method: {readonly [K in "GET"|"HEAD"|"POST"|"PUT"|"PATCH"|"DELETE"]:K};
+  export const ResponseType: {readonly [K in "Text"|"Json"|"Bytes"]:K};
+  export const SocketState: {readonly [K in "Connecting"|"Open"|"Closing"|"Closed"]:K};
+  export const ErrorKind: {readonly [K in "Network"|"Cancelled"|"State"]:K};
+  export class WebError extends Error { readonly kind:keyof typeof ErrorKind; }
+  export interface RequestOptions {
+    method?:keyof typeof Method;
+    responseType?:keyof typeof ResponseType;
+    headers?:Record<string,string>;
+    body?:string;
+  }
+  export interface Response<T=unknown> {status:number;ok:boolean;headers:Record<string,string>;data:T}
+  export function Request(url:string, options:RequestOptions & {responseType:"Bytes"}):Promise<Response<Uint8Array>>;
+  export function Request<T=unknown>(url:string, options:RequestOptions & {responseType:"Json"}):Promise<Response<T>>;
+  export function Request(url:string, options?:RequestOptions & {responseType?:"Text"}):Promise<Response<string>>;
+  export function Request(url:string, options:RequestOptions):Promise<Response>;
+  export class Socket {
+    readonly State:keyof typeof SocketState;
+    constructor(url:string);
+    OnOpen(callback:()=>void):()=>void;
+    OnMessage(callback:(data:string|Uint8Array)=>void):()=>void;
+    OnClose(callback:(code:number,reason:string)=>void):()=>void;
+    OnError(callback:(error:WebError)=>void):()=>void;
+    Send(data:string|Uint8Array):void;
+    Close(code?:number,reason?:string):void;
+  }
+  export function OpenURL(url:string):void;
+}
+declare const Web:typeof import("@engine/web");

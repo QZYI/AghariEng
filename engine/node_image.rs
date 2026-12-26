@@ -18,6 +18,8 @@ kinds!(
     Value,
     Image,
     Noise,
+    TileNoise,
+    HeightNormal,
     Cells,
     Checker,
     Rings,
@@ -85,6 +87,11 @@ kinds!(
     EdgeDetect,
     Dilate,
     Erode,
+    ErodeAlpha,
+    DilateAlpha,
+    Over,
+    Screen,
+    Overlay,
     Bricks,
     Hexagon,
     Tiles,
@@ -161,7 +168,16 @@ impl Node {
     pub fn resamples(&self) -> bool {
         matches!(
             self.kind,
-            Sample | Blur | GaussianBlur | Sharpen | EdgeDetect | Dilate | Erode
+            Sample
+                | HeightNormal
+                | Blur
+                | GaussianBlur
+                | Sharpen
+                | EdgeDetect
+                | Dilate
+                | Erode
+                | ErodeAlpha
+                | DilateAlpha
         )
     }
     pub fn ports(&self) -> &'static [&'static str] {
@@ -169,17 +185,16 @@ impl Node {
             UV | Time | Color | Value => &[],
             Simplex | Perlin | Voronoi | Fbm | Turbulence | RidgedNoise | CurlNoise | Polar
             | Twirl | Mirror | Repeat | Kaleidoscope | Bricks | Hexagon | Tiles | Stripes
-            | Weave | Image | Noise | Cells | Checker | Rings | Gradient | Wave | Circle
-            | Square => &["UV"],
+            | Weave | Image | Noise | TileNoise | Cells | Checker | Rings | Gradient | Wave
+            | Circle | Square => &["UV"],
             Transform => &["UV", "Offset X", "Offset Y"],
             Distort | Flow => &["UV", "Vector", "Factor"],
             Sample => &["Input", "UV"],
             Levels | Remap => &["Input", "Low", "High"],
             Switch | Mix => &["A", "B", "Factor"],
             Combine => &["Red", "Green", "Blue"],
-            Add | Subtract | Multiply | Divide | Min | Max | Power | Modulo | Compare | Opacity => {
-                &["A", "B"]
-            }
+            Add | Subtract | Multiply | Divide | Min | Max | Power | Modulo | Compare | Opacity
+            | Over | Screen | Overlay => &["A", "B"],
             _ => &["Input"],
         }
     }
@@ -477,6 +492,30 @@ impl Program {
                         .map(|x| x as f32 / 255.)
                 }
                 Noise => gray(noise(x, y)),
+                TileNoise => {
+                    let period = n.scale.round().max(1.);
+                    let (x, y) = (a[0] * period + phase, a[1] * period);
+                    let h = |i: f32, j: f32| {
+                        hash(
+                            (x.floor() + i).rem_euclid(period),
+                            (y.floor() + j).rem_euclid(period),
+                        )
+                    };
+                    let smooth = |t: f32| t * t * (3. - 2. * t);
+                    let u = smooth(x - x.floor());
+                    gray(mix(
+                        mix(h(0., 0.), h(1., 0.), u),
+                        mix(h(0., 1.), h(1., 1.), u),
+                        smooth(y - y.floor()),
+                    ))
+                }
+                HeightNormal => {
+                    let [u, v, ..] = uv;
+                    let x = (sample(u - step, v)[0] - sample(u + step, v)[0]) * n.value;
+                    let y = (sample(u, v - step)[0] - sample(u, v + step)[0]) * n.value;
+                    let k = 0.5 / (1. + x * x + y * y).sqrt();
+                    [0.5 + x * k, 0.5 + y * k, 0.5 + k, 1.]
+                }
                 Voronoi | Cells => {
                     let mut d = 2f32;
                     for i in -1..=1 {
@@ -529,6 +568,24 @@ impl Program {
                 Blue => gray(a[2]),
                 Alpha => gray(a[3]),
                 Combine => [a[0], b[0], t, 1.],
+                Screen => rgb(&|a, b| 1. - (1. - a) * (1. - b)),
+                Overlay => rgb(&|a, b| {
+                    if a < 0.5 {
+                        2. * a * b
+                    } else {
+                        1. - 2. * (1. - a) * (1. - b)
+                    }
+                }),
+                Over => {
+                    let alpha = a[3] + b[3] * (1. - a[3]);
+                    std::array::from_fn(|i| {
+                        if i == 3 {
+                            alpha
+                        } else {
+                            (a[i] * a[3] + b[i] * b[3] * (1. - a[3])) / alpha.max(1e-6)
+                        }
+                    })
+                }
                 Opacity => [a[0], a[1], a[2], b[0]],
                 Simplex => gray(0.5 + 0.5 * simplex(x, y)),
                 Perlin => gray(0.5 + 0.7 * perlin(x, y)),
@@ -643,7 +700,8 @@ impl Program {
                         sample(uv[0], uv[1])
                     }
                 }
-                Blur | GaussianBlur | Sharpen | EdgeDetect | Dilate | Erode => {
+                Blur | GaussianBlur | Sharpen | EdgeDetect | Dilate | Erode | ErodeAlpha
+                | DilateAlpha => {
                     let mut result = sample(uv[0], uv[1]);
                     let center = result;
                     let mut sum = [0.; 4];
@@ -662,10 +720,10 @@ impl Program {
                             };
                             for k in 0..4 {
                                 sum[k] += px[k] * weight;
-                                if n.kind == Dilate {
+                                if n.kind == Dilate || (k == 3 && n.kind == DilateAlpha) {
                                     result[k] = result[k].max(px[k]);
                                 }
-                                if n.kind == Erode {
+                                if n.kind == Erode || (k == 3 && n.kind == ErodeAlpha) {
                                     result[k] = result[k].min(px[k]);
                                 }
                             }
@@ -724,6 +782,37 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alpha_filters_preserve_rgb_and_over_composites_straight_alpha() -> Result<()> {
+        let assets = AssetManager::project("")?;
+        let mut graph = Graph::default();
+        graph.nodes[0].kind = Color;
+        graph.nodes[0].color = [1., 0., 0., 0.5];
+        graph.nodes[1].kind = Over;
+        graph.nodes[1].inputs = [Some(0), Some(2), None];
+        graph.nodes.push(Node {
+            id: 2,
+            kind: Color,
+            color: [0., 0., 1., 1.],
+            ..Default::default()
+        });
+        let image = graph.compile(&assets)?.render(0., 2);
+        assert_eq!(image[(0, 0)].0, [128, 0, 128, 255]);
+        graph.nodes[1].kind = ErodeAlpha;
+        graph.nodes[1].inputs[1] = None;
+        graph.nodes[0].kind = Opacity;
+        graph.nodes[0].inputs[1] = Some(2);
+        graph.nodes[2].kind = Stripes;
+        graph.nodes[2].scale = 1.;
+        let image = graph.compile(&assets)?.render(0., 4);
+        assert_eq!(image[(1, 0)].0, [96, 32, 0, 0]);
+        graph.nodes[1].kind = DilateAlpha;
+        assert_eq!(
+            graph.compile(&assets)?.render(0., 4)[(2, 0)].0,
+            [159, 32, 0, 255]
+        );
+        Ok(())
+    }
     #[test]
     fn sampling_filters_and_channels() -> Result<()> {
         let assets = AssetManager::project("")?;

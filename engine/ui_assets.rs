@@ -1,6 +1,6 @@
 use crate::icons::{self, BLUE, GOLD, Icon, TEAL, VIOLET};
 use crate::{
-    material::{Catalog, Lighting, MAPS, Material, Surface},
+    material::{Catalog, Lighting, MAPS, Material},
     script::{Projection, SceneEntity},
     ui::UiCommand,
 };
@@ -294,21 +294,21 @@ pub fn properties(ui: &mut egui::Ui, entity: &mut SceneEntity, catalog: &Catalog
     }
     use crate::project::ConstructProperty as Value;
     let values = &mut entity.components.properties;
-    ui.collapsing("Properties", |ui| {
+    ui.collapsing("Annotations", |ui| {
         values.retain(|name, value| {
             let mut keep = true;
             ui.push_id(name, |ui| {
                 ui.horizontal(|ui| {
                     let label = ui
                         .label(name.as_str())
-                        .on_hover_text("Search with FindByProperty");
+                        .on_hover_text("Search with FindByAnnotation");
                     label.context_menu(|ui| {
-                        if ui.button("Delete property").clicked() {
+                        if ui.button("Delete annotation").clicked() {
                             keep = false;
                             ui.close();
                         }
                     });
-                    if icons::button(ui, Icon::Trash, "Delete property", false, GOLD) {
+                    if icons::button(ui, Icon::Trash, "Delete annotation", false, GOLD) {
                         keep = false;
                     }
                 });
@@ -325,7 +325,7 @@ pub fn properties(ui: &mut egui::Ui, entity: &mut SceneEntity, catalog: &Catalog
         let mut key = ui
             .data_mut(|d| d.get_temp::<String>(id))
             .unwrap_or_default();
-        ui.add(egui::TextEdit::singleline(&mut key).hint_text("New property name"));
+        ui.add(egui::TextEdit::singleline(&mut key).hint_text("New annotation name"));
         ui.add_enabled_ui(
             !key.trim().is_empty() && !values.contains_key(key.trim()),
             |ui| {
@@ -338,7 +338,7 @@ pub fn properties(ui: &mut egui::Ui, entity: &mut SceneEntity, catalog: &Catalog
                     ] {
                         if ui
                             .button(name)
-                            .on_hover_text("Add a typed property")
+                            .on_hover_text("Add a typed annotation")
                             .clicked()
                         {
                             values.insert(key.trim().to_owned(), value);
@@ -488,6 +488,9 @@ impl ShaderEditor {
 #[derive(Default)]
 pub struct AssetEditor {
     pub images_only: bool,
+    field_name: String,
+    pub folder_menu: Option<String>,
+    browse: [String; 2],
     models: std::collections::HashMap<String, egui::TextureHandle>,
     pub thumbnails: crate::canvas::Images,
     pub image_menu: Option<String>,
@@ -507,6 +510,9 @@ pub struct AssetEditor {
 }
 
 impl AssetEditor {
+    pub fn open_folder(&mut self, path: &str) {
+        self.browse[usize::from(path.starts_with("scene/"))] = path.to_owned();
+    }
     pub fn new_material(&mut self, folder: &str) {
         let prefix = folder.trim().trim_end_matches('/');
         let name = if prefix.is_empty() {
@@ -570,7 +576,17 @@ impl AssetEditor {
             Kind::Image => {
                 mat.maps.insert("ColorMap".into(), asset.1.clone());
             }
-            Kind::Shader => mat.shader = Some(asset.1.clone()),
+            Kind::Shader => {
+                if mat.shader.as_ref() != Some(&asset.1) {
+                    mat.names.clear();
+                    mat.uniforms.clear();
+                }
+                mat.shader = Some(asset.1.clone());
+                mat.source = None;
+                if let Some(fields) = catalog.declarations.get(&asset.1) {
+                    mat.bind_fields(fields);
+                }
+            }
             _ => return,
         }
         let base = asset.1.rsplit_once('.').map_or(asset.1.as_str(), |v| v.0);
@@ -615,7 +631,7 @@ impl AssetEditor {
                 ui.add(
                     egui::TextEdit::singleline(folder)
                         .desired_width(120.)
-                        .hint_text("Global or scene/"),
+                        .hint_text("Folder path"),
                 );
                 if icons::button(ui, Icon::Folder, "Create folder", false, GOLD) {
                     commands.push(UiCommand::CreateAssetFolder(folder.clone()));
@@ -637,277 +653,416 @@ impl AssetEditor {
                 ui.small(status);
             }
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                for (kind, paths, hint) in [
-                    (
-                        Kind::Prefab,
-                        catalog.prefabs.iter().collect::<Vec<_>>(),
-                        "Click or drag into the viewport to instantiate",
-                    ),
-                    (
-                        Kind::Mesh,
-                        catalog.meshes.iter().collect::<Vec<_>>(),
-                        "Drag to viewport or mesh field",
-                    ),
-                    (
-                        Kind::Font,
-                        catalog.fonts.iter().collect(),
-                        "Use this family in the canvas text inspector",
-                    ),
-                    (
-                        Kind::Audio,
-                        catalog.audio.iter().collect(),
-                        "Drag onto an audio source",
-                    ),
-                    (
-                        Kind::Material,
-                        catalog.materials.keys().collect::<Vec<_>>(),
-                        "Click to edit or drag to a mesh or Material field",
-                    ),
-                    (
-                        Kind::Image,
-                        catalog.images.iter().collect(),
-                        "Drop on a map field or a mesh to create a material",
-                    ),
-                    (
-                        Kind::Shader,
-                        catalog.shaders.iter().collect(),
-                        "Click to open in VS Code or drag onto a material",
-                    ),
-                ] {
-                    if self.images_only && kind != Kind::Image {
-                        continue;
+            let columns = if ui.available_width() >= 410. { 2 } else { 1 };
+            ui.columns(columns, |columns| {
+                if let [left, right] = columns {
+                    let x = (left.max_rect().right() + right.max_rect().left()) * 0.5;
+                    left.painter().vline(
+                        x,
+                        left.clip_rect().y_range(),
+                        (1., egui::Color32::from_rgb(41, 67, 75)),
+                    );
+                }
+                for (scope, title) in ["Global", "Scene"].into_iter().enumerate() {
+                    let column = scope.min(columns.len() - 1);
+                    let ui = &mut columns[column];
+                    let root = if scope == 0 { "" } else { "scene" };
+                    let view = &mut self.browse[scope];
+                    if view.is_empty() || (view != root && !catalog.folders.contains(view)) {
+                        *view = root.into();
                     }
-                    for path in paths {
-                        let (label, color) = match kind {
-                            Kind::Image => ("IMAGE", TEAL),
-                            Kind::Material => ("MAT", VIOLET),
-                            Kind::Mesh => ("3D", BLUE),
-                            Kind::Audio => ("AUDIO", TEAL),
-                            Kind::Font => ("FONT", GOLD),
-                            Kind::Prefab => ("PREFAB", TEAL),
-                            Kind::Shader => ("WGSL", GOLD),
-                        };
-                        let (r, response) = ui.allocate_exact_size(
-                            egui::Vec2::splat(88.),
-                            egui::Sense::click_and_drag(),
-                        );
-                        let paint = ui.painter_at(r);
-                        paint.rect_filled(
-                            r,
-                            6.,
-                            if response.hovered() {
-                                egui::Color32::from_rgb(39, 81, 86)
-                            } else {
-                                egui::Color32::from_rgb(23, 51, 58)
-                            },
-                        );
-                        paint.rect_filled(
-                            r.shrink(5.).with_max_y(r.max.y - 27.),
-                            4.,
-                            color.gamma_multiply(0.18),
-                        );
+                    let current = view.clone();
+                    let parent = |p: &str| p.rsplit_once('/').map_or("", |x| x.0).to_owned();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                folder.trim_end_matches('/') == current,
+                                egui::RichText::new(title).strong().color(if scope == 0 {
+                                    TEAL
+                                } else {
+                                    BLUE
+                                }),
+                            )
+                            .on_hover_text("Use this folder for new assets")
+                            .clicked()
                         {
+                            *folder = current.clone();
+                        }
+                        if current != root {
+                            if ui.small_button("Up").clicked() {
+                                *view = parent(&current);
+                                *folder = view.clone();
+                            }
+                            ui.small(current.strip_prefix("scene/").unwrap_or(&current));
+                        }
+                        ui.painter().hline(
+                            ui.available_rect_before_wrap().x_range(),
+                            ui.available_rect_before_wrap().top() + 12.,
+                            (1., egui::Color32::from_rgb(41, 67, 75)),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for path in catalog.folders.iter().filter(|p| parent(p) == current) {
+                            let (r, response) = ui
+                                .allocate_exact_size(egui::Vec2::splat(76.), egui::Sense::click());
+                            ui.painter_at(r).rect_filled(
+                                r,
+                                6.,
+                                if response.hovered() {
+                                    egui::Color32::from_rgb(63, 72, 65)
+                                } else {
+                                    egui::Color32::from_rgb(32, 49, 53)
+                                },
+                            );
                             icons::paint(
                                 ui,
                                 egui::Rect::from_center_size(
-                                    r.center() - egui::vec2(0., 20.),
-                                    egui::Vec2::splat(28.),
+                                    r.center() - egui::vec2(0., 10.),
+                                    egui::Vec2::splat(36.),
                                 ),
-                                match kind {
-                                    Kind::Prefab => Icon::Group,
-                                    Kind::Image => Icon::Image,
-                                    Kind::Material => Icon::Material,
-                                    Kind::Shader => Icon::Shader,
-                                    Kind::Font => Icon::Font,
-                                    Kind::Audio => Icon::Audio,
-                                    _ => Icon::Cube,
-                                },
-                                color,
+                                Icon::Folder,
+                                GOLD,
                             );
-                        }
-                        paint.text(
-                            r.center() - egui::vec2(0., 0.),
-                            egui::Align2::CENTER_CENTER,
-                            label,
-                            egui::FontId::monospace(10.),
-                            color,
-                        );
-                        let (manager, models) = sources;
-                        let preview = r.shrink(5.).with_max_y(r.max.y - 27.);
-                        if kind == Kind::Mesh
-                            && ui.is_rect_visible(r)
-                            && let Some(mesh) = models.get(&format!("asset:{path}"))
-                        {
-                            let tex = self.models.entry(path.clone()).or_insert_with(|| {
-                                ui.ctx().load_texture(
-                                    path,
-                                    crate::thumbnails::model(mesh),
-                                    Default::default(),
-                                )
-                            });
-                            ui.data_mut(|d| {
-                                d.insert_temp(egui::Id::unique(("asset-tile", path)), tex.clone())
-                            });
-                            paint.image(
-                                tex.id(),
-                                preview,
-                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                                egui::Color32::WHITE,
+                            ui.painter_at(r).text(
+                                r.center() + egui::vec2(0., 25.),
+                                egui::Align2::CENTER_CENTER,
+                                path.rsplit('/').next().unwrap_or(path),
+                                egui::FontId::proportional(12.),
+                                GOLD,
                             );
-                        }
-                        let image = match kind {
-                            Kind::Image => Some(path),
-                            Kind::Material => catalog.materials.get(path).and_then(|m| {
-                                m.maps.get("ColorMap").or_else(|| m.maps.get("AlbedoMap"))
-                            }),
-                            _ => None,
-                        };
-                        if let Some(image) = image
-                            && ui.is_rect_visible(r)
-                            && let Some(assets) = manager
-                        {
-                            match self.thumbnails.thumbnail(ui, assets, image) {
-                                Ok(tex) => {
-                                    if let Some(handle) = self.thumbnails.cached(image) {
-                                        ui.data_mut(|d| {
-                                            d.insert_temp(
-                                                egui::Id::unique(("asset-tile", path)),
-                                                handle,
-                                            )
-                                        });
-                                    }
-                                    paint.image(
-                                        tex,
-                                        r.shrink(5.).with_max_y(r.max.y - 27.),
-                                        egui::Rect::from_min_max(
-                                            egui::Pos2::ZERO,
-                                            egui::pos2(1., 1.),
-                                        ),
-                                        egui::Color32::WHITE,
-                                    );
-                                }
-                                Err(err) => {
-                                    response.clone().on_hover_text(err.to_string());
-                                }
+                            let response = response.on_hover_text(path);
+                            if response.clicked() {
+                                self.browse[scope] = path.clone();
+                                *folder = path.clone();
+                            }
+                            if response.secondary_clicked() {
+                                self.folder_menu = Some(path.clone());
+                                *folder = path.clone();
                             }
                         }
-                        let base = path.rsplit('/').next().unwrap_or(path);
-                        let mut text = base.chars().take(12).collect::<String>();
-                        if text != base {
-                            text.truncate(text.char_indices().nth(10).map_or(text.len(), |x| x.0));
-                            text.push('…')
-                        }
-                        paint.text(
-                            r.center() + egui::vec2(0., 29.),
-                            egui::Align2::CENTER_CENTER,
-                            text,
-                            egui::FontId::proportional(11.),
-                            egui::Color32::WHITE,
-                        );
-                        let response = response.on_hover_text(format!("{path}\n{hint}"));
-                        response.dnd_set_drag_payload(AssetDrop(kind, path.clone()));
-                        if response.dragged() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                            if let Some(cursor) = ui.ctx().pointer_interact_pos() {
-                                let speed = if ui.style().animation_time > 0. {
-                                    ui.input(|i| i.pointer.velocity())
-                                } else {
-                                    egui::Vec2::ZERO
+                        for (kind, paths, hint) in [
+                            (
+                                Kind::Prefab,
+                                catalog.prefabs.iter().collect::<Vec<_>>(),
+                                "Click or drag into the viewport to instantiate",
+                            ),
+                            (
+                                Kind::Mesh,
+                                catalog.meshes.iter().collect::<Vec<_>>(),
+                                "Drag to viewport or mesh field",
+                            ),
+                            (
+                                Kind::Font,
+                                catalog.fonts.iter().collect(),
+                                "Use this family in the canvas text inspector",
+                            ),
+                            (
+                                Kind::Audio,
+                                catalog.audio.iter().collect(),
+                                "Drag onto an audio source",
+                            ),
+                            (
+                                Kind::Material,
+                                catalog.materials.keys().collect::<Vec<_>>(),
+                                "Click to edit or drag to a mesh or Material field",
+                            ),
+                            (
+                                Kind::Image,
+                                catalog.images.iter().collect(),
+                                "Drop on a map field or a mesh to create a material",
+                            ),
+                            (
+                                Kind::Shader,
+                                catalog.shaders.iter().collect(),
+                                "Click to open in VS Code or drag onto a material",
+                            ),
+                        ] {
+                            if self.images_only && kind != Kind::Image {
+                                continue;
+                            }
+                            for path in paths.into_iter().filter(|p| parent(p) == current) {
+                                let (label, color) = match kind {
+                                    Kind::Image => ("IMAGE", TEAL),
+                                    Kind::Material => ("MAT", VIOLET),
+                                    Kind::Mesh => ("3D", BLUE),
+                                    Kind::Audio => ("AUDIO", TEAL),
+                                    Kind::Font => ("FONT", GOLD),
+                                    Kind::Prefab => ("PREFAB", TEAL),
+                                    Kind::Shader => ("WGSL", GOLD),
                                 };
-                                let warp =
-                                    (speed.x.abs() - speed.y.abs()).clamp(-1600., 1600.) * 0.008;
-                                let center = cursor + egui::vec2(23., 17.)
-                                    - speed.normalized() * speed.length().min(1800.) * 0.009;
-                                let ghost = egui::Rect::from_center_size(
-                                    center,
-                                    egui::vec2(86. + warp, 68. - warp),
+                                let (r, response) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(76.),
+                                    egui::Sense::click_and_drag(),
                                 );
-                                let p = ui.ctx().layer_painter(egui::LayerId::new(
-                                    egui::Order::Tooltip,
-                                    egui::Id::unique("asset-drag"),
-                                ));
-                                p.rect_filled(
-                                    ghost.translate(egui::vec2(2., 6.)),
-                                    12.,
-                                    egui::Color32::from_black_alpha(74),
+                                let paint = ui.painter_at(r);
+                                paint.rect_filled(
+                                    r,
+                                    6.,
+                                    if response.hovered() {
+                                        egui::Color32::from_rgb(39, 81, 86)
+                                    } else {
+                                        egui::Color32::from_rgb(23, 51, 58)
+                                    },
                                 );
-                                p.rect_filled(ghost, 12., egui::Color32::from_rgb(18, 42, 49));
-                                p.rect_stroke(ghost, 12., (1.5, color), egui::StrokeKind::Inside);
-                                if let Some(tile) = ui.data(|d| {
-                                    d.get_temp::<egui::TextureHandle>(egui::Id::unique((
-                                        "asset-tile",
-                                        path,
-                                    )))
-                                }) {
-                                    p.image(
-                                        tile.id(),
-                                        ghost.shrink(6.).with_max_y(ghost.bottom() - 20.),
-                                        egui::Rect::from_min_max(
-                                            egui::Pos2::ZERO,
-                                            egui::pos2(1., 1.),
+                                paint.rect_filled(
+                                    r.shrink(5.).with_max_y(r.max.y - 27.),
+                                    4.,
+                                    color.gamma_multiply(0.18),
+                                );
+                                {
+                                    icons::paint(
+                                        ui,
+                                        egui::Rect::from_center_size(
+                                            r.center() - egui::vec2(0., 20.),
+                                            egui::Vec2::splat(28.),
                                         ),
-                                        egui::Color32::WHITE,
-                                    );
-                                } else {
-                                    p.text(
-                                        center,
-                                        egui::Align2::CENTER_CENTER,
-                                        label,
-                                        egui::FontId::monospace(13.),
+                                        match kind {
+                                            Kind::Prefab => Icon::Group,
+                                            Kind::Image => Icon::Image,
+                                            Kind::Material => Icon::Material,
+                                            Kind::Shader => Icon::Shader,
+                                            Kind::Font => Icon::Font,
+                                            Kind::Audio => Icon::Audio,
+                                            _ => Icon::Cube,
+                                        },
                                         color,
                                     );
                                 }
-                                p.text(
-                                    ghost.center_bottom() - egui::vec2(0., 4.),
-                                    egui::Align2::CENTER_BOTTOM,
-                                    base.chars().take(11).collect::<String>(),
-                                    egui::FontId::proportional(11.),
+                                paint.text(
+                                    r.center() - egui::vec2(0., 0.),
+                                    egui::Align2::CENTER_CENTER,
+                                    label,
+                                    egui::FontId::monospace(10.),
                                     color,
                                 );
-                            }
-                        }
-                        if self.images_only {
-                            continue;
-                        }
-                        if response.secondary_clicked() {
-                            self.context_asset = Some(path.clone());
-                        }
-                        if response.secondary_clicked() && kind == Kind::Image {
-                            self.image_menu = Some(path.clone());
-                        }
-                        if kind == Kind::Prefab {
-                            if response.clicked() {
-                                commands.push(UiCommand::Instantiate(path.clone()));
-                            }
-                        } else if response.clicked() {
-                            if kind == Kind::Shader
-                                && let Some(manager) = manager
-                            {
-                                match manager
-                                    .resolve(path)
-                                    .and_then(|p| Ok(std::path::absolute(p)?))
+                                let (manager, models) = sources;
+                                let preview = r.shrink(5.).with_max_y(r.max.y - 27.);
+                                if kind == Kind::Mesh
+                                    && ui.is_rect_visible(r)
+                                    && let Some(mesh) = models.get(&format!("asset:{path}"))
                                 {
-                                    Ok(file) => ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                        crate::ui::vscode_file_url(&file.to_string_lossy(), 1, 1),
-                                    )),
-                                    Err(e) => commands.push(UiCommand::Status(format!(
-                                        "Cannot open shader: {e}"
-                                    ))),
+                                    let tex =
+                                        self.models.entry(path.clone()).or_insert_with(|| {
+                                            ui.ctx().load_texture(
+                                                path,
+                                                crate::thumbnails::model(mesh),
+                                                Default::default(),
+                                            )
+                                        });
+                                    ui.data_mut(|d| {
+                                        d.insert_temp(
+                                            egui::Id::unique(("asset-tile", path)),
+                                            tex.clone(),
+                                        )
+                                    });
+                                    paint.image(
+                                        tex.id(),
+                                        preview,
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::ZERO,
+                                            egui::pos2(1., 1.),
+                                        ),
+                                        egui::Color32::WHITE,
+                                    );
                                 }
-                            } else if kind == Kind::Image && path.ends_with(".ahimage") {
-                                self.open_image = Some(path.clone());
-                            } else if let Some(mat) = catalog.materials.get(path) {
-                                self.apply_to = None;
-                                self.lighting_open = false;
-                                self.terrain_open = false;
-                                self.material_open = true;
-                                self.editor = Default::default();
-                                self.draft = Some((path.clone(), mat.clone(), false));
-                            } else {
-                                self.draft_from(&AssetDrop(kind, path.clone()), None, catalog);
+                                let image = match kind {
+                                    Kind::Image => Some(path),
+                                    Kind::Material => catalog.materials.get(path).and_then(|m| {
+                                        m.maps.get("ColorMap").or_else(|| m.maps.get("AlbedoMap"))
+                                    }),
+                                    _ => None,
+                                };
+                                if let Some(image) = image
+                                    && ui.is_rect_visible(r)
+                                    && let Some(assets) = manager
+                                {
+                                    match self.thumbnails.thumbnail(ui, assets, image) {
+                                        Ok(tex) => {
+                                            if let Some(handle) = self.thumbnails.cached(image) {
+                                                ui.data_mut(|d| {
+                                                    d.insert_temp(
+                                                        egui::Id::unique(("asset-tile", path)),
+                                                        handle,
+                                                    )
+                                                });
+                                            }
+                                            paint.image(
+                                                tex,
+                                                r.shrink(5.).with_max_y(r.max.y - 27.),
+                                                egui::Rect::from_min_max(
+                                                    egui::Pos2::ZERO,
+                                                    egui::pos2(1., 1.),
+                                                ),
+                                                egui::Color32::WHITE,
+                                            );
+                                        }
+                                        Err(err) => {
+                                            response.clone().on_hover_text(err.to_string());
+                                        }
+                                    }
+                                }
+                                let base = path.rsplit('/').next().unwrap_or(path);
+                                let mut text = base.chars().take(12).collect::<String>();
+                                if text != base {
+                                    text.truncate(
+                                        text.char_indices().nth(10).map_or(text.len(), |x| x.0),
+                                    );
+                                    text.push('…')
+                                }
+                                paint.text(
+                                    r.center() + egui::vec2(0., 29.),
+                                    egui::Align2::CENTER_CENTER,
+                                    text,
+                                    egui::FontId::proportional(11.),
+                                    egui::Color32::WHITE,
+                                );
+                                #[cfg(test)]
+                                ui.data_mut(|d| {
+                                    d.insert_temp(
+                                        egui::Id::unique(("asset-tile-center", path)),
+                                        r.center(),
+                                    )
+                                });
+                                let response = response.on_hover_text(format!("{path}\n{hint}"));
+                                response.dnd_set_drag_payload(AssetDrop(kind, path.clone()));
+                                if response.dragged() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                    if let Some(cursor) = ui.ctx().pointer_interact_pos() {
+                                        let speed = if ui.style().animation_time > 0. {
+                                            ui.input(|i| i.pointer.velocity())
+                                        } else {
+                                            egui::Vec2::ZERO
+                                        };
+                                        let warp = (speed.x.abs() - speed.y.abs())
+                                            .clamp(-1600., 1600.)
+                                            * 0.008;
+                                        let center = cursor + egui::vec2(23., 17.)
+                                            - speed.normalized()
+                                                * speed.length().min(1800.)
+                                                * 0.009;
+                                        let ghost = egui::Rect::from_center_size(
+                                            center,
+                                            egui::vec2(86. + warp, 68. - warp),
+                                        );
+                                        let p = ui.ctx().layer_painter(egui::LayerId::new(
+                                            egui::Order::Tooltip,
+                                            egui::Id::unique("asset-drag"),
+                                        ));
+                                        p.rect_filled(
+                                            ghost.translate(egui::vec2(2., 6.)),
+                                            12.,
+                                            egui::Color32::from_black_alpha(74),
+                                        );
+                                        p.rect_filled(
+                                            ghost,
+                                            12.,
+                                            egui::Color32::from_rgb(18, 42, 49),
+                                        );
+                                        p.rect_stroke(
+                                            ghost,
+                                            12.,
+                                            (1.5, color),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        if let Some(tile) = ui.data(|d| {
+                                            d.get_temp::<egui::TextureHandle>(egui::Id::unique((
+                                                "asset-tile",
+                                                path,
+                                            )))
+                                        }) {
+                                            p.image(
+                                                tile.id(),
+                                                ghost.shrink(6.).with_max_y(ghost.bottom() - 20.),
+                                                egui::Rect::from_min_max(
+                                                    egui::Pos2::ZERO,
+                                                    egui::pos2(1., 1.),
+                                                ),
+                                                egui::Color32::WHITE,
+                                            );
+                                        } else {
+                                            p.text(
+                                                center,
+                                                egui::Align2::CENTER_CENTER,
+                                                label,
+                                                egui::FontId::monospace(13.),
+                                                color,
+                                            );
+                                        }
+                                        p.text(
+                                            ghost.center_bottom() - egui::vec2(0., 4.),
+                                            egui::Align2::CENTER_BOTTOM,
+                                            base.chars().take(11).collect::<String>(),
+                                            egui::FontId::proportional(11.),
+                                            color,
+                                        );
+                                    }
+                                }
+                                if self.images_only {
+                                    continue;
+                                }
+                                if response.secondary_clicked() {
+                                    self.context_asset = Some(path.clone());
+                                }
+                                if response.secondary_clicked() && kind == Kind::Image {
+                                    self.image_menu = Some(path.clone());
+                                }
+                                if kind == Kind::Prefab {
+                                    if response.clicked() {
+                                        commands.push(UiCommand::Instantiate(path.clone()));
+                                    }
+                                } else if response.clicked() {
+                                    if kind == Kind::Shader
+                                        && let Some(manager) = manager
+                                    {
+                                        match manager
+                                            .resolve(path)
+                                            .and_then(|p| Ok(std::path::absolute(p)?))
+                                        {
+                                            Ok(file) => ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                                crate::ui::vscode_file_url(
+                                                    &file.to_string_lossy(),
+                                                    1,
+                                                    1,
+                                                ),
+                                            )),
+                                            Err(e) => commands.push(UiCommand::Status(format!(
+                                                "Cannot open shader: {e}"
+                                            ))),
+                                        }
+                                    } else if kind == Kind::Image && path.ends_with(".ahimage") {
+                                        self.open_image = Some(path.clone());
+                                    } else if let Some(mat) = catalog.materials.get(path) {
+                                        self.apply_to = None;
+                                        self.lighting_open = false;
+                                        self.terrain_open = false;
+                                        self.material_open = true;
+                                        self.editor = Default::default();
+                                        self.draft = Some((path.clone(), mat.clone(), false));
+                                    } else {
+                                        self.draft_from(
+                                            &AssetDrop(kind, path.clone()),
+                                            None,
+                                            catalog,
+                                        );
+                                    }
+                                }
                             }
                         }
+                    });
+                    if scope == 1
+                        && catalog.folders.iter().all(|p| !p.starts_with("scene/"))
+                        && !catalog
+                            .images
+                            .iter()
+                            .chain(&catalog.audio)
+                            .chain(&catalog.fonts)
+                            .chain(&catalog.prefabs)
+                            .chain(&catalog.shaders)
+                            .chain(&catalog.meshes)
+                            .chain(catalog.materials.keys())
+                            .any(|p| p.starts_with("scene/"))
+                    {
+                        ui.weak("No scene assets");
                     }
                 }
             });
@@ -1010,7 +1165,12 @@ impl AssetEditor {
             ui.separator();
             ui.strong("Shader");
             if mat.source.is_none() {
+                let previous = mat.shader.clone();
                 asset_choice(ui, "WGSL file", &mut mat.shader, catalog.shaders.iter());
+                if previous != mat.shader {
+                    mat.names.clear();
+                    mat.uniforms.clear();
+                }
             }
             if ui
                 .button(if mat.source.is_some() {
@@ -1030,6 +1190,59 @@ impl AssetEditor {
                 mat.source = None;
             }
             self.editor.show(ui.ctx(), mat);
+            if let Some(shader) = &mat.shader
+                && let Some(fields) = catalog.declarations.get(shader)
+                && !fields.is_empty()
+                && !mat.names.iter().eq(fields.iter().map(|f| &f.0))
+            {
+                mat.bind_fields(fields);
+            }
+            if mat.shader.is_some() || mat.source.is_some() {
+                ui.separator();
+                ui.strong("Shader properties");
+                ui.weak("Named vec4 slots · use X for scalars");
+                if mat.uniforms.len() < mat.names.len() {
+                    mat.uniforms.resize(mat.names.len(), [0.; 4]);
+                }
+                for (index, (key, value)) in mat.names.iter().zip(&mut mat.uniforms).enumerate() {
+                    ui.label(format!("{key}   [{index}]"));
+                    ui.horizontal_wrapped(|ui| {
+                        for (v, axis) in value.iter_mut().zip(["X", "Y", "Z", "W"]) {
+                            ui.add(egui::DragValue::new(v).speed(0.01).prefix(axis));
+                        }
+                    });
+                }
+                if mat
+                    .shader
+                    .as_ref()
+                    .and_then(|s| catalog.declarations.get(s))
+                    .is_none_or(Vec::is_empty)
+                {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.field_name)
+                                .desired_width(100.)
+                                .hint_text("Slot name"),
+                        );
+                        let key = self.field_name.trim();
+                        if ui
+                            .add_enabled(
+                                !key.is_empty()
+                                    && mat.names.len() < 16
+                                    && !mat.names.iter().any(|s| s == key),
+                                egui::Button::new("Add"),
+                            )
+                            .clicked()
+                        {
+                            mat.names.push(key.into());
+                            self.field_name.clear();
+                        }
+                        if ui.button("Remove last").clicked() {
+                            mat.names.pop();
+                        }
+                    });
+                }
+            }
             if ui
                 .button(if *create {
                     "Create material"
@@ -1045,16 +1258,6 @@ impl AssetEditor {
             }
             ui.small(status);
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                for surface in [
-                    Surface::Standard,
-                    Surface::Grass,
-                    Surface::Water,
-                    Surface::Cloud,
-                ] {
-                    ui.selectable_value(&mut mat.surface, surface, format!("{surface:?}"));
-                }
-            });
             ui.horizontal(|ui| {
                 use crate::material::Filtering::*;
                 for f in [Nearest, Bilinear, Trilinear] {
@@ -1102,6 +1305,38 @@ impl AssetEditor {
     pub fn rotate(&mut self, delta: egui::Vec2) {
         self.rotation[0] += delta.y * 0.01;
         self.rotation[1] += delta.x * 0.01;
+    }
+    pub fn terrain_general(&mut self, ui: &mut egui::Ui, expanded: bool) {
+        ui.spacing_mut().slider_width = (ui.available_width() - 105.).clamp(60., 220.);
+        egui::CollapsingHeader::new("General · all terrain")
+            .id_salt(("terrain-general", expanded))
+            .default_open(expanded)
+            .show(ui, |ui| {
+                let l = &mut self.lighting;
+                group(
+                    ui,
+                    "Water",
+                    &mut [
+                        ("Absorption", &mut l.water_absorption, 0., 3.),
+                        ("Reflections", &mut l.reflections, 0., 2.),
+                        ("Wave strength", &mut l.waves, 0., 2.),
+                        ("Caustics", &mut l.caustics, 0., 3.),
+                        ("Foam", &mut l.foam, 0., 2.),
+                    ],
+                );
+                group(
+                    ui,
+                    "Grass",
+                    &mut [
+                        ("Blades per square unit", &mut l.grass_density, 0., 650.),
+                        ("Blade height", &mut l.grass_height, 0., 1.),
+                        ("Wildflowers", &mut l.flowers, 0., 0.3),
+                        ("Render distance", &mut l.grass_render_distance, 0.1, 8.),
+                        ("Ground blend", &mut l.grass_blend, 0., 1.),
+                        ("Blade variation", &mut l.grass_variation, 0., 1.),
+                    ],
+                );
+            });
     }
     pub fn scene_panel(
         &mut self,
@@ -1165,21 +1400,6 @@ impl AssetEditor {
                 });
                 ui.checkbox(&mut l.occlusion, "Occlusion culling");
                 ui.checkbox(&mut l.streaming, "Stream assets");
-                fn group(
-                    ui: &mut egui::Ui,
-                    title: &str,
-                    fields: &mut [(&str, &mut f32, f32, f32)],
-                ) {
-                    ui.separator();
-                    egui::CollapsingHeader::new(egui::RichText::new(title).strong())
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for (name, value, lo, hi) in fields {
-                                ui.label(*name);
-                                ui.add(egui::Slider::new(*value, *lo..=*hi).max_decimals(4));
-                            }
-                        });
-                }
                 group(
                     ui,
                     "Daylight",
@@ -1206,29 +1426,6 @@ impl AssetEditor {
                 );
                 group(
                     ui,
-                    "Water",
-                    &mut [
-                        ("Absorption", &mut l.water_absorption, 0., 3.),
-                        ("Reflections", &mut l.reflections, 0., 2.),
-                        ("Wave strength", &mut l.waves, 0., 2.),
-                        ("Caustics", &mut l.caustics, 0., 3.),
-                        ("Foam", &mut l.foam, 0., 2.),
-                    ],
-                );
-                group(
-                    ui,
-                    "Grass",
-                    &mut [
-                        ("Blades per square unit", &mut l.grass_density, 0., 650.),
-                        ("Blade height", &mut l.grass_height, 0., 1.),
-                        ("Wildflowers", &mut l.flowers, 0., 0.3),
-                        ("Render distance", &mut l.grass_render_distance, 0.1, 8.),
-                        ("Ground blend", &mut l.grass_blend, 0., 1.),
-                        ("Blade variation", &mut l.grass_variation, 0., 1.),
-                    ],
-                );
-                group(
-                    ui,
                     "Color grading",
                     &mut [
                         ("Bloom", &mut l.bloom, 0., 2.),
@@ -1243,6 +1440,18 @@ impl AssetEditor {
     }
 }
 
+fn group(ui: &mut egui::Ui, title: &str, fields: &mut [(&str, &mut f32, f32, f32)]) {
+    ui.separator();
+    egui::CollapsingHeader::new(egui::RichText::new(title).strong())
+        .default_open(true)
+        .show(ui, |ui| {
+            for (name, value, lo, hi) in fields {
+                ui.label(*name);
+                ui.add(egui::Slider::new(*value, *lo..=*hi).max_decimals(4));
+            }
+        });
+}
+
 #[test]
 fn dropped_maps_and_shaders_make_independent_material_drafts() {
     let mut editor = AssetEditor::default();
@@ -1252,7 +1461,7 @@ fn dropped_maps_and_shaders_make_independent_material_drafts() {
     catalog.materials.insert(
         "Blue.mat".into(),
         Material {
-            surface: Surface::Water,
+            surface: crate::material::Surface::Water,
             ..Default::default()
         },
     );
@@ -1265,7 +1474,7 @@ fn dropped_maps_and_shaders_make_independent_material_drafts() {
     assert_eq!(name, "Blue 2.mat");
     assert!(*create);
     assert_eq!(mat.maps["ColorMap"], "Blue.jpg");
-    assert_eq!(mat.surface, Surface::Water);
+    assert_eq!(mat.surface, crate::material::Surface::Water);
     assert_eq!(editor.saved("Blue 2.mat"), Some(9));
     assert_eq!(editor.saved("Blue 2.mat"), None);
     editor.draft_from(&AssetDrop(Kind::Shader, "Foam.wgsl".into()), None, &catalog);

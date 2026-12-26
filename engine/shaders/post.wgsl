@@ -14,7 +14,7 @@
     }
     let xy=(s.uv*2.0-1.0)*vec2f(frame.viewport.x,-1)*tan(frame.angles.z*0.5);
     let ray=normalize(camera_axes()*vec3f(xy,1.0));
-    return vec4f(cloudscape(ray,38),1);
+    return vec4f(cloudscape(ray,38,s.clip.xy),1);
 }
 
 // Fill empty depth before blending transparent particles. Leave selection alpha untouched.
@@ -26,7 +26,7 @@ struct SkyPixel { @builtin(frag_depth) z:f32, @location(0) color:vec4f }
     let xy=(s.uv*2.0-1.0)*vec2f(frame.viewport.x,-1)*tan(frame.angles.z*0.5);
     let ray=normalize(camera_axes()*vec3f(xy,1.0));
     if ray.y>0.12 {return vec4f(sky_color(ray),0);}
-    return vec4f(cloudscape(ray*vec3f(1,-1,1),19),0);
+    return vec4f(cloudscape(ray*vec3f(1,-1,1),19,s.clip.xy),0);
 }
 
 @fragment fn bright(s:Screen)->@location(0) vec4f{

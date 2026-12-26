@@ -7,6 +7,7 @@ use wgpu::{BlendComponent as Part, BlendFactor as F, BlendOperation as Op};
 type Row = [f32; 4];
 const ROWS: usize = 272;
 const SAMPLES: usize = 2048;
+#[cfg(test)]
 const SOURCE: &str = concat!(
     include_str!("../shaders/common.wgsl"),
     "\n",
@@ -23,6 +24,7 @@ struct Batch {
     seek: f32,
 }
 pub(super) struct Particles {
+    source: String,
     batches: HashMap<u32, Batch>,
     layout: wgpu::BindGroupLayout,
     pipelines: HashMap<(usize, bool), wgpu::RenderPipeline>,
@@ -33,7 +35,10 @@ impl Particles {
         device: &wgpu::Device,
         scene: &wgpu::BindGroupLayout,
         maps: &wgpu::BindGroupLayout,
-    ) -> Self {
+        core: &Core,
+    ) -> Result<Self> {
+        let source = format!("{}\n{}", core.get("common"), core.get("particles"));
+        passes::validate_shader(&source).context("Particle override")?;
         let layout = passes::layout(
             device,
             "Particle parameters",
@@ -45,15 +50,16 @@ impl Particles {
         );
         let pipeline_layout =
             passes::pipeline_layout(device, &[Some(scene), Some(maps), Some(&layout)]);
-        Self {
+        Ok(Self {
+            source,
             batches: Default::default(),
             layout,
             pipeline_layout,
             pipelines: Default::default(),
-        }
+        })
     }
     fn pipeline(&self, device: &wgpu::Device, mode: usize, ms: bool) -> wgpu::RenderPipeline {
-        let shader = passes::module(device, SOURCE);
+        let shader = passes::module(device, &self.source);
         let blend = wgpu::BlendState {
             color: match mode {
                 1 => Part {

@@ -1,0 +1,73 @@
+{
+  "size": 256,
+  "output": 4,
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "TileNoise",
+      "position": [
+        12,
+        12
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 4
+    },
+    {
+      "id": 2,
+      "kind": "TileNoise",
+      "position": [
+        12,
+        206
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 35
+    },
+    {
+      "id": 3,
+      "kind": "Mix",
+      "position": [
+        240,
+        64
+      ],
+      "inputs": [
+        1,
+        2,
+        null
+      ],
+      "value": 0.08
+    },
+    {
+      "id": 4,
+      "kind": "Ramp",
+      "position": [
+        470,
+        35
+      ],
+      "inputs": [
+        3,
+        null,
+        null
+      ],
+      "color": [
+        0.753,
+        0.893,
+        0.901,
+        1
+      ],
+      "end": [
+        0.96,
+        0.995,
+        1,
+        1
+      ]
+    }
+  ]
+}

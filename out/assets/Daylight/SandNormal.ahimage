@@ -1,0 +1,62 @@
+{
+  "size": 256,
+  "output": 4,
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "TileNoise",
+      "position": [
+        12,
+        12
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 6
+    },
+    {
+      "id": 2,
+      "kind": "TileNoise",
+      "position": [
+        12,
+        211
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ],
+      "scale": 144
+    },
+    {
+      "id": 3,
+      "kind": "Mix",
+      "position": [
+        224,
+        38
+      ],
+      "inputs": [
+        1,
+        2,
+        null
+      ],
+      "value": 0.55
+    },
+    {
+      "id": 4,
+      "kind": "HeightNormal",
+      "position": [
+        454,
+        24
+      ],
+      "inputs": [
+        3,
+        null,
+        null
+      ],
+      "value": 0.48
+    }
+  ]
+}

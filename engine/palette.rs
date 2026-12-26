@@ -79,7 +79,7 @@ pub fn icon(label: &str) -> Icon {
         "Sphere Collider" | "Dynamic" | "Rigid Body" => Icon::Body,
         "TextSpace" | "TextInput" => Icon::Font,
         "AudioSource" => Icon::Audio,
-        "BezierCurve" => Icon::Curve,
+        "BezierCurve" | "CircularCurve" | "PolylineCurve" => Icon::Curve,
         "Button" | "Image" | "ImageMask" | "Decal" => Icon::Image,
         "None" | "Empty" => Icon::Empty,
         _ if label.ends_with(".mat") => Icon::Material,

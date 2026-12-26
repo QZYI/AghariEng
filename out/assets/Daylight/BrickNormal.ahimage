@@ -1,0 +1,103 @@
+{
+  "size": 256,
+  "output": 7,
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "Green",
+      "position": [
+        12,
+        12
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "Multiply",
+      "position": [
+        218,
+        12
+      ],
+      "inputs": [
+        1,
+        null,
+        null
+      ],
+      "value": 2
+    },
+    {
+      "id": 3,
+      "kind": "Red",
+      "position": [
+        218,
+        210
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "id": 4,
+      "kind": "Combine",
+      "position": [
+        430,
+        12
+      ],
+      "inputs": [
+        3,
+        2,
+        null
+      ]
+    },
+    {
+      "id": 5,
+      "kind": "Bricks",
+      "position": [
+        642,
+        12
+      ],
+      "inputs": [
+        4,
+        null,
+        null
+      ],
+      "scale": 4,
+      "value": 0.29,
+      "stagger": 0.5
+    },
+    {
+      "id": 6,
+      "kind": "GaussianBlur",
+      "position": [
+        854,
+        12
+      ],
+      "inputs": [
+        5,
+        null,
+        null
+      ],
+      "value": 1
+    },
+    {
+      "id": 7,
+      "kind": "HeightNormal",
+      "position": [
+        1084,
+        24
+      ],
+      "inputs": [
+        6,
+        null,
+        null
+      ],
+      "value": 0.82
+    }
+  ]
+}

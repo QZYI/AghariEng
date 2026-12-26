@@ -144,7 +144,13 @@ impl AssetManager {
                 "png" | "jpg" | "jpeg" | "ahimage" => catalog.images.push(path),
                 "otf" | "ttf" | "woff2" => catalog.fonts.push(path),
                 "mp3" | "ogg" | "wav" | "flac" => catalog.audio.push(path),
-                "wgsl" => catalog.shaders.push(path),
+                "wgsl" => {
+                    let source = fs::read_to_string(self.resolve(&path)?)?;
+                    let fields = crate::material::declarations(&source)
+                        .with_context(|| format!("Shader {path}"))?;
+                    catalog.declarations.insert(path.clone(), fields);
+                    catalog.shaders.push(path)
+                }
                 "ahprefab" => catalog.prefabs.push(path),
                 "ahmotion" => catalog.animations.push(path),
                 "mat" => {
@@ -155,7 +161,41 @@ impl AssetManager {
                 _ => {}
             }
         }
+        for material in catalog.materials.values_mut() {
+            if let Some(fields) = material
+                .shader
+                .as_ref()
+                .and_then(|s| catalog.declarations.get(s))
+            {
+                material.bind_fields(fields);
+            }
+        }
+        catalog.folders = self.folders()?;
         Ok(catalog)
+    }
+    pub fn folders(&self) -> Result<Vec<String>> {
+        let mut result = Vec::new();
+        let mut stack = vec![self.root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let path = entry.path();
+                result.push(
+                    path.strip_prefix(&self.root)?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+                stack.push(path);
+            }
+        }
+        if let Some(local) = &self.local {
+            result.extend(local.folders()?.into_iter().map(|p| format!("scene/{p}")));
+        }
+        result.sort();
+        Ok(result)
     }
 
     pub fn resolve(&self, path: &str) -> Result<PathBuf> {
@@ -531,6 +571,8 @@ mod tests {
             image::RgbImage::from_pixel(2, 2, image::Rgb([15, 40, 120])).save(&path)?;
             manager.import_asset(&path, "textures")?;
         }
+        manager.create_folder("empty/nested")?;
+        assert!(manager.folders()?.contains(&"empty/nested".to_owned()));
         let shader = root.join("lit.wgsl");
         fs::write(&shader, "fn test(){}")?;
         manager.import_asset(&shader, "")?;

@@ -20,27 +20,26 @@ fn validate_generated_graphs() -> Result<()> {
         })
         .collect();
     for op in ops {
-        validate_shader(&generate(&Program {
-            ops: vec![op],
-            animated: true,
-            size: 32,
-        }))?;
+        validate_shader(&generate(
+            PRELUDE,
+            &Program {
+                ops: vec![op],
+                animated: true,
+                size: 32,
+            },
+        ))?;
     }
     validate_shader(&format!("{PRELUDE}\n{MIP}"))?;
     Ok(())
 }
 
+#[cfg(test)]
 const PRELUDE: &str = include_str!("../shaders/graph.wgsl");
-const MIP: &str = "
-@group(0) @binding(0) var src:texture_2d<f32>;
-@group(0) @binding(1) var linear:sampler;
-@fragment fn downsample(s:Screen)->@location(0) vec4f {
-    return textureSampleLevel(src,linear,s.uv,0.0);
-}";
-
+#[cfg(test)]
+const MIP: &str = include_str!("../shaders/mip.wgsl");
 // Only generated identifiers and validated finite numeric literals enter WGSL.
-fn generate(program: &Program) -> String {
-    let mut code = String::from(PRELUDE);
+fn generate(prelude: &str, program: &Program) -> String {
+    let mut code = String::from(prelude);
     code.push_str("\n@group(0) @binding(0) var<uniform> time:f32;\n");
     let mut input = 0;
     for op in &program.ops {
@@ -96,6 +95,11 @@ fn generate(program: &Program) -> String {
                     )
                 }
                 Noise => "gray(noise(p))",
+                TileNoise => "gray(tile_noise(a.xy,scale,phase))",
+                HeightNormal => &format!(
+                    "vec4f(0.5+0.5*normalize(vec3f(value*({sampler}(fract(uv.xy-vec2f(1,0)/{size}.0)).r-{sampler}(fract(uv.xy+vec2f(1,0)/{size}.0)).r),value*({sampler}(fract(uv.xy-vec2f(0,1)/{size}.0)).r-{sampler}(fract(uv.xy+vec2f(0,1)/{size}.0)).r),1.0)),1.0)",
+                    size = program.size
+                ),
                 Simplex => "gray(0.5+0.5*simplex(p))",
                 Perlin => "gray(0.5+0.7*perlin(p))",
                 Fbm => &format!("gray(fractal(p,0,{},{:?}))", n.octaves, n.persistence),
@@ -146,7 +150,8 @@ fn generate(program: &Program) -> String {
                     "{sampler}(fract({}.xy))",
                     if b.is_some() { "b" } else { "uv" }
                 ),
-                Blur | GaussianBlur | Sharpen | EdgeDetect | Dilate | Erode => {
+                Blur | GaussianBlur | Sharpen | EdgeDetect | Dilate | Erode | ErodeAlpha
+                | DilateAlpha => {
                     let weight = if n.kind == GaussianBlur {
                         "f32((2-abs(x))*(2-abs(y)))/16.0"
                     } else {
@@ -155,6 +160,8 @@ fn generate(program: &Program) -> String {
                     let result = match n.kind {
                         Dilate => "hi",
                         Erode => "lo",
+                        ErodeAlpha => "vec4f(center.rgb,lo.a)",
+                        DilateAlpha => "vec4f(center.rgb,hi.a)",
                         Sharpen => "vec4f(2.0*center.rgb-total.rgb,center.a)",
                         EdgeDetect => "vec4f(abs(center.rgb-total.rgb)*4.0,center.a)",
                         _ => "total",
@@ -209,6 +216,13 @@ fn generate(program: &Program) -> String {
                 Blue => "gray(a.b)",
                 Alpha => "gray(a.a)",
                 Combine => "vec4f(a.x,b.x,t,1)",
+                Screen => "vec4f(1.0-(1.0-a.rgb)*(1.0-b.rgb),a.a)",
+                Overlay => {
+                    "vec4f(select(1.0-2.0*(1.0-a.rgb)*(1.0-b.rgb),2.0*a.rgb*b.rgb,a.rgb<vec3f(0.5)),a.a)"
+                }
+                Over => {
+                    "vec4f((a.rgb*a.a+b.rgb*b.a*(1.0-a.a))/max(1e-6,a.a+b.a*(1.0-a.a)),a.a+b.a*(1.0-a.a))"
+                }
                 Opacity => "vec4f(a.rgb,b.r)",
                 Clamp => "saturate(a)",
             };
@@ -233,8 +247,14 @@ pub(super) struct Animation {
     levels: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 impl Animation {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, program: &Program) -> Result<Self> {
-        let code = generate(program);
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        program: &Program,
+        core: &Core,
+    ) -> Result<Self> {
+        let prelude = core.get("graph");
+        let code = generate(prelude, program);
         validate_shader(&code)?;
         let time = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("graph time"),
@@ -285,7 +305,9 @@ impl Animation {
             )
         };
         let evaluate = make(&eval, &code, "evaluate");
-        let downsample = make(&mip, &format!("{PRELUDE}\n{MIP}"), "downsample");
+        let mip_code = format!("{prelude}\n{}", core.get("mip"));
+        validate_shader(&mip_code)?;
+        let downsample = make(&mip, &mip_code, "downsample");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,

@@ -1,0 +1,8 @@
+{
+  "roughness": 0.77,
+  "maps": {
+    "ColorMap": "Daylight/Stone.ahimage",
+    "NormalMap": "Daylight/StoneNormal.ahimage"
+  },
+  "filter": "Trilinear"
+}

@@ -25,6 +25,9 @@ pub struct PostChange {
 }
 #[derive(Deserialize)]
 pub struct Controls {
+    pub size: Option<[u32; 2]>,
+    pub render_size: Option<[u32; 2]>,
+    pub fullscreen: Option<bool>,
     pub title: Option<String>,
     pub clipboard: Option<String>,
     pub post: Option<PostChange>,
@@ -35,6 +38,9 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            size: None,
+            render_size: None,
+            fullscreen: None,
             title: None,
             clipboard: None,
             post: None,
@@ -208,6 +214,8 @@ pub struct SceneProperty {
 
 #[derive(Clone, Debug)]
 pub struct RuntimeDebugState {
+    pub resources: Vec<(String, u64, f64)>,
+    pub heap: [usize; 3],
     pub lines: Vec<DebugLine>,
     pub enabled: bool,
     pub console_lines: Vec<ConsoleEntry>,
@@ -237,6 +245,8 @@ pub struct ConsoleEntry {
 impl Default for RuntimeDebugState {
     fn default() -> Self {
         Self {
+            resources: Vec::new(),
+            heap: Default::default(),
             enabled: true,
             lines: Vec::new(),
             console_lines: Vec::new(),
@@ -247,10 +257,17 @@ impl Default for RuntimeDebugState {
     }
 }
 
+fn game_source(path: &Path) -> Result<String> {
+    // An empty checkout is a usable editor and Play session.
+    if path == crate::project::root().join("src/game.ts") && !path.try_exists()? {
+        return Ok(String::new());
+    }
+    std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read game script {}", path.display()))
+}
 impl GameRuntime {
     pub fn inspect_scripts(path: &Path) -> Result<Vec<SceneScript>> {
-        let source = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read game script {}", path.display()))?;
+        let source = game_source(path)?;
         let transpiled = transpile_typescript(&source, path)?;
 
         initialize_v8();
@@ -356,6 +373,12 @@ impl GameRuntime {
             resolution,
             "",
             &serde_json::json!({"name":"Default","settings":{}}),
+            WindowInfo {
+                width: resolution[0],
+                height: resolution[1],
+                pixel_density: 1.,
+                ..Default::default()
+            },
         )
     }
     pub fn start(
@@ -365,8 +388,9 @@ impl GameRuntime {
         resolution: [u32; 2],
         name: &str,
         play_context: &serde_json::Value,
+        window: WindowInfo,
     ) -> Result<(Self, Vec<SceneEntity>)> {
-        let source = std::fs::read_to_string(path)?;
+        let source = game_source(path)?;
         let transpiled = transpile_typescript(&source, path)?;
         initialize_v8();
         let mut isolate = v8::Isolate::new(Default::default());
@@ -386,6 +410,8 @@ impl GameRuntime {
             source_map: transpiled.source_map,
         };
         runtime.isolate.set_slot(SceneScope(name.to_owned()));
+        runtime.isolate.set_slot(crate::web::Network::default());
+        runtime.window_info(window);
         runtime.set_mesh_library(mesh_library)?;
         runtime.invoke_host(
             "transition",
@@ -402,7 +428,7 @@ impl GameRuntime {
     }
 
     pub fn reload(&mut self) -> Result<()> {
-        let text = std::fs::read_to_string(&self.source_path)?;
+        let text = game_source(&self.source_path)?;
         let compiled = transpile_typescript(&text, &self.source_path)?;
         let source = serde_json::json!({"source":compiled.code,"file":self.source_path});
         if self
@@ -466,6 +492,9 @@ impl GameRuntime {
         )?;
         Ok(())
     }
+    pub fn window_info(&mut self, window: WindowInfo) {
+        self.isolate.set_slot(window);
+    }
     pub fn input(&mut self, events: &[serde_json::Value]) -> Result<()> {
         self.invoke_host(
             "input",
@@ -476,6 +505,13 @@ impl GameRuntime {
     }
 
     pub fn update_scripts(&mut self, delta_seconds: f64) -> Result<()> {
+        if let Some(json) = self
+            .isolate
+            .get_slot_mut::<crate::web::Network>()
+            .and_then(crate::web::Network::poll)
+        {
+            self.invoke_host("webEvents", Some(HostArgument::String(&json)), false)?;
+        }
         self.invoke_host("update", Some(HostArgument::Number(delta_seconds)), false)?;
         Ok(())
     }
@@ -491,8 +527,15 @@ impl GameRuntime {
     }
 
     pub fn debug_state(&mut self) -> Result<RuntimeDebugState> {
+        self.profile_state(false)
+    }
+    pub fn profile_state(&mut self, profile: bool) -> Result<RuntimeDebugState> {
         let json = self
-            .invoke_host("debugState", None, true)?
+            .invoke_host(
+                "debugState",
+                Some(HostArgument::Number(if profile { 1. } else { 0. })),
+                true,
+            )?
             .context("runtime debug state did not return data")?;
         let state: serde_json::Value =
             serde_json::from_str(&json).context("runtime returned invalid debug state")?;
@@ -519,6 +562,17 @@ impl GameRuntime {
             .and_then(serde_json::Value::as_bool)
             .context("runtime debug state has no normals setting")?;
         Ok(RuntimeDebugState {
+            resources: serde_json::from_value(state["resources"].clone())?,
+            heap: if profile {
+                let h = self.isolate.get_heap_statistics();
+                [
+                    h.used_heap_size(),
+                    h.total_heap_size(),
+                    serde_json::from_value(state["allocated"].clone())?,
+                ]
+            } else {
+                [0; 3]
+            },
             lines: serde_json::from_value(state["lines"].clone())?,
             enabled,
             console_lines,
@@ -705,6 +759,23 @@ impl GameRuntime {
                 );
             }
             self.controls.post = Some(change);
+        }
+        if let Some(size) = frame.controls.render_size {
+            anyhow::ensure!(
+                size.iter().all(|n| (1..=4096).contains(n)),
+                "Render width and height must be integers from 1 to 4096 pixels"
+            );
+        }
+        self.controls.render_size = frame.controls.render_size;
+        if let Some([w, h]) = frame.controls.size {
+            anyhow::ensure!(
+                (720..=7680).contains(&w) && (480..=4320).contains(&h),
+                "Invalid window size"
+            );
+            self.controls.size = Some([w, h]);
+        }
+        if let Some(value) = frame.controls.fullscreen {
+            self.controls.fullscreen = Some(value);
         }
         if let Some(title) = frame.controls.title {
             anyhow::ensure!(
@@ -1025,6 +1096,17 @@ fn parse_script_stack_location(stack: &str, script_path: &Path) -> Option<(u32, 
 }
 
 struct SceneScope(String);
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    pub width: u32,
+    pub height: u32,
+    pub pixel_density: f32,
+    pub fullscreen: bool,
+    pub focused: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+}
 fn project_io(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
@@ -1048,9 +1130,15 @@ fn project_io(
                 crate::project::prefab(&crate::assets::AssetManager::project(scene)?, &key)?
             }
             "additive" => crate::project::load(&key)?.entities,
+            "window" => {
+                return Ok(serde_json::to_string(
+                    scope.get_slot::<WindowInfo>().context("No active window")?,
+                )?);
+            }
             "os" => {
                 return Ok(serde_json::json!({
                     "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,
+                    "family":std::env::consts::FAMILY,"pointerBits":usize::BITS,"debug":cfg!(debug_assertions),"engineVersion":env!("CARGO_PKG_VERSION"),
                     "processors":std::thread::available_parallelism()?.get()
                 })
                 .to_string());
@@ -1063,6 +1151,19 @@ fn project_io(
                     "WGSL file exceeds 256 KiB"
                 );
                 return std::fs::read_to_string(&path).with_context(|| format!("Reading {key}"));
+            }
+            "material" => {
+                anyhow::ensure!(key.ends_with(".mat"), "Expected a material asset");
+                let assets = crate::assets::AssetManager::project(scene)?;
+                let mut mat: crate::material::Material =
+                    serde_json::from_slice(&std::fs::read(assets.resolve(&key)?)?)?;
+                mat.scope(&key)?;
+                if let Some(path) = &mat.shader {
+                    anyhow::ensure!(path.ends_with(".wgsl"), "Expected WGSL");
+                    let source = std::fs::read_to_string(assets.resolve(path)?)?;
+                    mat.bind_fields(&crate::material::declarations(&source)?);
+                }
+                return Ok(serde_json::to_string(&mat)?);
             }
             "physical" => {
                 anyhow::ensure!(key.ends_with(".mat"), "Expected a material asset");
@@ -1152,6 +1253,13 @@ fn compile_context(
     let mut context_scope = v8::ContextScope::new(&mut handle_scope, context);
     let scope = &mut context_scope;
 
+    let web = v8::Function::new(scope, crate::web::command).context("Web binding")?;
+    let key = v8::String::new(scope, "__web").context("Web key")?;
+    scope
+        .get_current_context()
+        .global(scope)
+        .set(scope, key.into(), web.into())
+        .context("Web installation")?;
     let clock = v8::Function::new(scope, monotonic_ms).context("Clock function")?;
     let name = v8::String::new(scope, "__now").context("Clock key")?;
     scope
@@ -1174,6 +1282,12 @@ fn compile_context(
                 include_str!("spatial.js"),
                 "\n",
                 include_str!("events.js"),
+                "\n",
+                include_str!("fun.js"),
+                "\n",
+                include_str!("web.js"),
+                "\n",
+                include_str!("profile.js"),
                 "\n",
                 include_str!("scene.js"),
                 "\n",
@@ -1306,7 +1420,9 @@ fn builtin(module: &str) -> Result<&'static str> {
         "engine/audio" => "Audio",
         "engine/physics" => "Physics",
         "engine/storage" => "Storage",
+        "engine/web" => "Web",
         "engine/os" => "OS",
+        "engine/ILoveFunStuff" => "ILoveFunStuff",
         _ => bail!("Unsupported script module {module}"),
     })
 }
@@ -1367,6 +1483,14 @@ fn local_module(root: &Path, path: &Path, request: &str) -> Result<PathBuf> {
 // Each file has its own SWC module scope. Resolve the static import graph once on
 // the host, then populate the instance cache before executing each factory.
 fn transpile_typescript(source: &str, filename: &Path) -> Result<TranspiledScript> {
+    // The default entry can be virtual until the first game script is created.
+    // Empty source has no imports or source locations to resolve.
+    if source.is_empty() {
+        return Ok(TranspiledScript {
+            code: String::new(),
+            source_map: None,
+        });
+    }
     let entry = filename.canonicalize()?;
     let root = entry.parent().context("Missing script directory")?;
     let mut paths = vec![entry.clone()];
@@ -1452,6 +1576,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_game_does_not_require_an_entry_file() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("aghari-virtual-{}.ts", std::process::id()));
+        assert!(!path.try_exists()?);
+        let empty = transpile_typescript("", &path)?;
+        assert!(empty.code.is_empty() && empty.source_map.is_none());
+        assert!(
+            game_source(&path).is_err(),
+            "explicit paths still require a file"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn local_imports_animation_and_runtime_contracts() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("aghari-imports-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
@@ -1504,6 +1641,93 @@ return Physics.Gravity[1]===-20&&p.X===50&&p.Y===25&&errors===4&&player.owner===
         game.shutdown()
     }
     #[test]
+    fn named_material_curves_and_host_tools() -> Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/tests/ripple.ts");
+        let (mut game, _) = GameRuntime::load(&path, &[])?;
+        game.execute_console(r#"(()=>{
+            const k=Material.Load("Daylight/Glass.mat");
+            const initial=Material.GetFloat(k,"Reflection");
+            Material.SetFloat(k,"Reflection",0.125);
+            const c=Construct.BezierCurve("uneven",[[0,0,0],[0,0,0],[0,0,0],[8,0,0]],[-2,7]);
+            const p=Construct.PolylineCurve("corners",[[0,0,0],[1,0,0],[1,3,0],[1,3,2]]);
+            const circle=Construct.CircularCurve("orbit",2);
+            c.Annotations.testTag=5;
+            OS.SetWindowSize(800,600);OS.SetFullscreen(false);
+            return Math.abs(initial-0.72)<1e-5 && Material.GetFloat(k,"Reflection")===0.125 &&
+              Math.abs(c.SampleProgress(0.5).X-4)<0.001 && Math.abs(p.SampleProgress(0.5).Y-2)<1e-10 &&
+              Math.abs(circle.Curve.SampleProgress(0.25).Z-2)<0.001 &&
+              Scene.FindByAnnotation("testTag",5)===c && OS.DateTime(0,true).year===1970 &&
+              OS.MonotonicTime()>=0 && OS.GetWindowInfo().width===960 && ILoveFunStuff.Scramble("Hi",1)==="Hi" &&
+              ILoveFunStuff.Confetti(0.3,4,0).length===4 && UI.VectorShape({preset:"Ring"}).contours.length===1;
+        })()"#)?;
+        assert_eq!(
+            game.debug_state()?.console_lines.last().unwrap().message,
+            "true"
+        );
+        game.snapshot()?;
+        assert_eq!(game.controls.size, Some([800, 600]));
+        assert_eq!(game.controls.fullscreen, Some(false));
+        game.shutdown()
+    }
+    #[test]
+    fn render_resolution_is_scene_local_and_independent_of_screen_pixels() -> Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/tests/ripple.ts");
+        let (mut game, _) = GameRuntime::load(&path, &[])?;
+        game.set_resolution(960, 540)?;
+        game.execute_console(
+            r#"(() => {
+            if (Scene.RenderResolution.Width !== 960) return false;
+            Scene.SetRenderResolution(320, 200);
+            for (const n of [0, -1, 0.5, 4097, NaN, Infinity, "1"]) {
+                for (const args of [[n, 1], [1, n]]) {
+                    try { Scene.SetRenderResolution(...args); return false; }
+                    catch (e) { if (!(e instanceof RangeError)) throw e; }
+                }
+            }
+            return Object.isFrozen(Scene.RenderResolution) && Scene.RenderResolution.Height === 200;
+        })()"#,
+        )?;
+        assert_eq!(
+            game.debug_state()?.console_lines.last().unwrap().message,
+            "true"
+        );
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, Some([320, 200]));
+        assert_eq!(game.controls.size, None);
+        game.set_resolution(800, 600)?;
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, Some([320, 200]));
+        game.execute_console(r#"(() => {
+            const camera = new Camera();
+            if (camera.ScreenResolution.Width !== 800 || Scene.RenderResolution.Width !== 320) return false;
+            camera.RenderToTexture(128, 64);
+            Scene.ResetRenderResolution();
+            return camera.ScreenResolution.Height === 64 && Scene.RenderResolution.Height === 600;
+        })()"#)?;
+        assert_eq!(
+            game.debug_state()?.console_lines.last().unwrap().message,
+            "true"
+        );
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, None);
+        game.execute_console("Scene.SetRenderResolution(1, 4096)")?;
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, Some([1, 4096]));
+        game.switch(
+            &Transition {
+                name: "Test".into(),
+                params: serde_json::Value::Null,
+                switched: true,
+            },
+            &[],
+            &HashMap::new(),
+        )?;
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, None);
+        game.shutdown()
+    }
+
+    #[test]
     fn stores_os_and_post_controls() -> Result<()> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/tests/ripple.ts");
         let (mut game, _) = GameRuntime::load(&path, &[])?;
@@ -1512,8 +1736,12 @@ return Physics.Gravity[1]===-20&&p.X===50&&p.Y===25&&errors===4&&player.owner===
            Scene.Data.FromLocal.Set("score",11);
            OS.SetWindowTitle("Game");
            OS.CopyText("sample");
-           Shader.SetPostProcess(Shader.LoadSource("Pixelate.wgsl"),[7,0,0,0]);
-           return OS.GetInfo().processors>0 && OS.UnixTime()>0 && Scene.Data.FromLocal("score")===11;
+           Scene.SetRenderResolution(640, 360);
+           Shader.SetPostProcess(`fn postProcess(uv:vec2f, size:vec2f, time:f32, params:vec4f) -> vec3f {
+               return screenSample((floor(uv * size / params.x) + 0.5) * params.x / size);
+           }`, [7,0,0,0]);
+           return Shader.LoadSource("Daylight/Glass.wgsl").includes("fn material_surface") &&
+             OS.GetInfo().processors>0 && OS.UnixTime()>0 && Scene.Data.FromLocal("score")===11;
         })()"#)?;
         game.snapshot()?;
         assert_eq!(game.controls.title.as_deref(), Some("Game"));
@@ -1523,6 +1751,7 @@ return Physics.Gravity[1]===-20&&p.X===50&&p.Y===25&&errors===4&&player.owner===
         assert!(post.source.unwrap().contains("fn postProcess"));
         game.snapshot()?;
         assert!(game.controls.post.is_none());
+        assert_eq!(game.controls.render_size, Some([640, 360]));
         assert_eq!(
             game.debug_state()?.console_lines.last().unwrap().message,
             "true"
@@ -2766,4 +2995,38 @@ class Healthy extends Runtime {
         let _ = std::fs::remove_file(path);
         result
     }
+}
+
+#[test]
+fn event_scopes_priority_and_profile() -> Result<()> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/tests/ripple.ts");
+    let (mut game, _) = GameRuntime::load(&path, &[])?;
+    game.execute_console(
+        r#"(()=>{
+        const s=Construct.Skeleton("rig"), b=s.AddBone("a"), e=s.AddBone("b",b,[1,0,0]);
+        const log=[];
+        Scene.Once("done",()=>log.push("once"),{priority:10,filter:v=>v>0});
+        Scene.On("done",(v,source)=>log.push(source.Name));
+        b.On("done",()=>log.push("parent"));
+        e.Bubble("done",0);
+        e.Bubble("done",1);
+        s.Broadcast("done",2,{name:"a"});
+        const stop=s.TrackIK([b,e],[0,1,0]);
+        stop();
+        return log.join(",")==="parent,b,parent,once,b,parent" && Scene.ListenerCount("done")===1;
+    })()"#,
+    )?;
+    assert_eq!(
+        game.debug_state()?.console_lines.last().unwrap().message,
+        "true"
+    );
+    game.profile_state(true)?;
+    game.update_scripts(0.01)?;
+    let rows = game.profile_state(true)?.resources;
+    assert!(
+        rows.iter()
+            .any(|(label, n, _)| label == "Engine / Physics" && *n == 1)
+    );
+    assert!(rows.iter().any(|(label, _, _)| label.contains("OnUpdate")));
+    game.shutdown()
 }

@@ -69,6 +69,10 @@ pub struct Sheet {
     length: f32,
     looping: bool,
     event: String,
+    pub ik: bool,
+    chain: usize,
+    iterations: usize,
+    tolerance: f32,
 }
 impl Sheet {
     pub fn record(&self, original: &SceneEntity, pose: &SceneEntity, time: f32) -> SceneEntity {
@@ -97,6 +101,9 @@ impl Sheet {
         if root != self.root {
             *self = Self {
                 root,
+                chain: 3,
+                iterations: 24,
+                tolerance: 0.001,
                 length: tracks
                     .iter()
                     .filter_map(|b| b.components.animation.as_ref().map(|c| c.duration))
@@ -133,6 +140,24 @@ impl Sheet {
             timeline.preview = false;
             timeline.playing = false;
         }
+        if key("Left") || key("Right") {
+            timeline.seek(
+                ((timeline.time * 30.).round() + if key("Right") { 1. } else { -1. })
+                    .clamp(0., self.length * 30.)
+                    / 30.,
+            );
+        }
+        if key("Shift+Left") || key("Shift+Right") {
+            let dir = if key("Shift+Right") { 1. } else { -1. };
+            if let Some(t) = clips()
+                .flat_map(|c| &c.keys)
+                .map(|k| k.time)
+                .filter(|t| (*t - timeline.time) * dir > 1e-5)
+                .min_by(|a, b| (a * dir).total_cmp(&(b * dir)))
+            {
+                timeline.seek(t);
+            }
+        }
         if home || last {
             timeline.seek(if last { end } else { 0. });
         }
@@ -154,11 +179,34 @@ impl Sheet {
             .cloned()
             .unwrap_or_default();
         let mut events_changed = false;
+        let mut ease = None;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
             if ui
-                .button(if timeline.playing { "Pause" } else { "Play" })
+                .small_button("|‹")
+                .on_hover_text("First frame · Home")
                 .clicked()
-                || play
+            {
+                timeline.seek(0.);
+            }
+            if ui
+                .small_button("‹")
+                .on_hover_text("Previous frame · Left")
+                .clicked()
+            {
+                timeline.seek((timeline.time - 1. / 30.).max(0.));
+            }
+            if crate::icons::button(
+                ui,
+                if timeline.playing {
+                    crate::icons::Icon::Stop
+                } else {
+                    crate::icons::Icon::Play
+                },
+                "Play / pause · Space",
+                timeline.playing,
+                TEAL,
+            ) || play
             {
                 if timeline.time >= end {
                     timeline.time = 0.;
@@ -166,7 +214,34 @@ impl Sheet {
                 timeline.playing = !timeline.playing;
                 timeline.preview = true;
             }
-            if ui.button("Rest").clicked() {
+            if ui
+                .small_button("›")
+                .on_hover_text("Next frame · Right")
+                .clicked()
+            {
+                timeline.seek((timeline.time + 1. / 30.).min(self.length));
+            }
+            if ui
+                .small_button("›|")
+                .on_hover_text("Last key · End")
+                .clicked()
+            {
+                timeline.seek(end);
+            }
+            ui.colored_label(
+                TEAL,
+                format!(
+                    "F {:04}   {:.3} s",
+                    (timeline.time * 30.).round() as u32,
+                    timeline.time
+                ),
+            );
+            ui.separator();
+            if ui
+                .button("Rest")
+                .on_hover_text("Show the bind pose")
+                .clicked()
+            {
                 timeline.playing = false;
                 timeline.preview = false;
             }
@@ -187,7 +262,13 @@ impl Sheet {
                     .range(end.max(0.1)..=86400.)
                     .suffix(" s"),
             );
-            if ui.button("+ Pose   I").clicked() || insert {
+            ui.separator();
+            if ui
+                .button("+ Pose")
+                .on_hover_text("Insert pose · I")
+                .clicked()
+                || insert
+            {
                 let mut pose = (*current).clone();
                 if timeline.preview {
                     crate::motion::pose(&mut pose, timeline.time);
@@ -196,6 +277,35 @@ impl Sheet {
                 next.components.animation.as_mut().unwrap().looping = self.looping;
                 commands.push(UiCommand::UpdateEntity(next));
             }
+            ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
+                use crate::motion::Ease::*;
+                let current = tracks.iter().find_map(|e| {
+                    e.components
+                        .animation
+                        .as_ref()?
+                        .keys
+                        .iter()
+                        .find(|k| self.selected.contains(&(e.id, k.time.to_bits())))
+                        .map(|k| k.easing)
+                });
+                ui.menu_button("Easing", |ui| {
+                    if let Some(curve) = crate::motion::ease_graph(ui, current.unwrap_or_default())
+                    {
+                        ease = Some(curve);
+                    }
+                    ui.separator();
+                    ui.weak("Presets");
+                    for choice in [Linear, In, Out, InOut, Sine, Back] {
+                        if ui
+                            .selectable_label(current == Some(choice), format!("{choice:?}"))
+                            .clicked()
+                        {
+                            ease = Some(choice);
+                            ui.close();
+                        }
+                    }
+                });
+            });
             let mut add = marker;
             ui.menu_button("Events", |ui| {
                 ui.horizontal(|ui| {
@@ -249,7 +359,19 @@ impl Sheet {
                 });
                 events_changed = true;
             }
-            ui.colored_label(TEAL, format!("{:.3} s", timeline.time));
+            ui.separator();
+            ui.menu_button(if self.ik { "IK · On" } else { "IK" }, |ui| {
+                ui.set_min_width(218.);
+                ui.checkbox(&mut self.ik, "Inverse kinematics");
+                ui.weak("Move a tip to key its parent chain.");
+                ui.add(egui::Slider::new(&mut self.chain, 2..=16).text("Bones"));
+                ui.add(egui::Slider::new(&mut self.iterations, 1..=128).text("Iterations"));
+                ui.add(
+                    egui::Slider::new(&mut self.tolerance, 0.0001..=0.1)
+                        .logarithmic(true)
+                        .text("Tolerance"),
+                );
+            });
         });
         if events_changed {
             let mut next = current.clone();
@@ -260,6 +382,14 @@ impl Sheet {
         }
         let width = (ui.available_width() - 12.).max(210.);
         let (r, ruler) = ui.allocate_exact_size(vec2(width, 24.), Sense::click_and_drag());
+        ui.painter().rect_filled(r, 3., C::from_rgb(17, 44, 51));
+        ui.painter().text(
+            r.left_center() + vec2(8., 0.),
+            egui::Align2::LEFT_CENTER,
+            "BONES",
+            egui::FontId::proportional(11.),
+            TEAL,
+        );
         let start = r.left() + 137.;
         let scale = (r.right() - start - 10.) / self.length;
         let x = |t: f32| start + t * scale;
@@ -299,6 +429,17 @@ impl Sheet {
                             C::from_rgb(20, 39, 48)
                         },
                     );
+                    for tick in 0..=32 {
+                        let time = self.length * tick as f32 / 32.;
+                        p.vline(
+                            x(time),
+                            row.y_range(),
+                            (1., C::from_white_alpha(if tick % 4 == 0 { 34 } else { 10 })),
+                        );
+                    }
+                    if bone.id == current.id {
+                        p.vline(row.left() + 1., row.y_range(), (3., TEAL));
+                    }
                     p.with_clip_rect(row.with_max_x(start - 9.)).text(
                         row.left_center() + vec2(8., 0.),
                         egui::Align2::LEFT_CENTER,
@@ -402,7 +543,8 @@ impl Sheet {
                 .map(|(item, _)| item)
                 .collect();
         }
-        if (delete || shift.is_some_and(|d| d != 0.)) && !self.selected.is_empty() {
+        if (ease.is_some() || delete || shift.is_some_and(|d| d != 0.)) && !self.selected.is_empty()
+        {
             let mut batch = all.to_vec();
             let delta = shift.unwrap_or(0.);
             let mut moved = BTreeSet::new();
@@ -414,6 +556,9 @@ impl Sheet {
                         }
                         if delete {
                             return false;
+                        }
+                        if let Some(value) = ease {
+                            k.easing = value;
                         }
                         k.time += delta;
                         moved.insert((e.id, k.time.to_bits()));
@@ -432,5 +577,123 @@ impl Sheet {
                 }
             }
         }
+    }
+}
+
+type Point = [f32; 3];
+fn delta(a: Point, b: Point) -> Point {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn length(v: Point) -> f32 {
+    v[0].hypot(v[1]).hypot(v[2])
+}
+fn place(a: Point, b: Point, d: f32) -> Point {
+    let v = delta(b, a);
+    let len = length(v);
+    if len < 1e-7 {
+        return [a[0] + d, a[1], a[2]];
+    }
+    std::array::from_fn(|i| a[i] + v[i] * d / len)
+}
+fn solve(points: &mut [Point], target: Point, iterations: usize, tolerance: f32) -> bool {
+    let n = points.len() - 1;
+    let root = points[0];
+    let lengths: Vec<_> = points
+        .windows(2)
+        .map(|v| length(delta(v[0], v[1])))
+        .collect();
+    if lengths.iter().any(|d| *d < 1e-7) {
+        return false;
+    }
+    if length(delta(target, root)) >= lengths.iter().sum() {
+        for i in 0..n {
+            points[i + 1] = place(points[i], target, lengths[i]);
+        }
+        return true;
+    }
+    for pass in 0..iterations {
+        if length(delta(points[n], target)) <= tolerance {
+            break;
+        }
+        if pass == 0 && n > 1 {
+            let axis = delta(points[1], root);
+            let dir = delta(target, root);
+            let area: Point = std::array::from_fn(|i| {
+                axis[(i + 1) % 3] * dir[(i + 2) % 3] - axis[(i + 2) % 3] * dir[(i + 1) % 3]
+            });
+            if length(area) < 1e-6 {
+                let k = usize::from(axis[0].abs() > axis[1].abs());
+                points[1][k] += lengths[0] * 0.01;
+            }
+        }
+        points[n] = target;
+        for i in (0..n).rev() {
+            points[i] = place(points[i + 1], points[i], lengths[i]);
+        }
+        points[0] = root;
+        for i in 0..n {
+            points[i + 1] = place(points[i], points[i + 1], lengths[i]);
+        }
+    }
+    true
+}
+impl Sheet {
+    pub fn record_chain(
+        &self,
+        all: &[SceneEntity],
+        preview: &[SceneEntity],
+        tip: &SceneEntity,
+        time: f32,
+    ) -> Option<Vec<SceneEntity>> {
+        let mut chain = Vec::new();
+        let mut current = Some(tip.id);
+        while chain.len() < self.chain {
+            let Some(b) = preview
+                .iter()
+                .find(|e| Some(e.id) == current && e.components.bone)
+            else {
+                break;
+            };
+            chain.push(b);
+            current = b.components.parent;
+        }
+        if chain.len() < 2 {
+            return None;
+        }
+        chain.reverse();
+        let mut points: Vec<_> = chain.iter().map(|b| b.transform.position).collect();
+        if !solve(
+            &mut points,
+            tip.transform.position,
+            self.iterations,
+            self.tolerance,
+        ) {
+            return None;
+        }
+        let mut batch = all.to_vec();
+        for (i, bone) in chain.into_iter().enumerate() {
+            let mut pose = bone.clone();
+            pose.transform.position = points[i];
+            if let Some(next) = points.get(i + 1) {
+                let [x, y, z] = delta(*next, points[i]);
+                pose.transform.rotation = [(-y).atan2(z), x.atan2(y.hypot(z)), 0.];
+            }
+            let source = batch.iter_mut().find(|e| e.id == bone.id)?;
+            *source = self.record(source, &pose, time);
+        }
+        Some(batch)
+    }
+}
+#[test]
+fn chain_preserves_lengths_and_reaches_goal() {
+    for target in [[1., 1., 0.], [1., 0., 0.], [4., 0., 0.]] {
+        let mut p = [[0.; 3], [1., 0., 0.], [2., 0., 0.]];
+        assert!(solve(&mut p, target, 64, 0.0001));
+        assert_eq!(p[0], [0.; 3]);
+        assert!((length(delta(p[2], target)) - (target[0] - 2.).max(0.)).abs() < 0.001);
+        assert!(
+            p.windows(2)
+                .all(|v| (length(delta(v[1], v[0])) - 1.).abs() < 0.0001)
+        );
     }
 }

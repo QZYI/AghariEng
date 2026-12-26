@@ -9,7 +9,9 @@ use wgpu::{
 };
 
 pub(super) const HDR: Format = Format::Rgba16Float;
+#[cfg(test)]
 const COMMON: &str = include_str!("../shaders/common.wgsl");
+#[cfg(test)]
 const FULLSCREEN: &str = include_str!("../shaders/fullscreen.wgsl");
 const DEFAULT_HOOK: &str =
     "fn shade(color:vec3f, world:vec3f, normal:vec3f, uv:vec2f, time:f32)->vec3f{return color;}";
@@ -289,6 +291,7 @@ pub(super) struct Targets {
     pub effects: wgpu::BindGroup,
 }
 pub(super) struct Passes {
+    pub core: Core,
     pub resolve: wgpu::RenderPipeline,
     resolve_layout: wgpu::BindGroupLayout,
     pub(super) material_layout: wgpu::BindGroupLayout,
@@ -317,6 +320,7 @@ pub(super) struct Passes {
     glow: wgpu::RenderPipeline,
     compose: wgpu::RenderPipeline,
     compose_linear: wgpu::RenderPipeline,
+    scale: wgpu::RenderPipeline,
     effect: Option<ScreenEffect>,
     animation_cursor: usize,
     pub materials: HashMap<String, GpuMaterial>,
@@ -369,17 +373,21 @@ impl Passes {
             &[Some(scene), Some(&material_layout), Some(&shadow_layout)],
         );
         let depth_layout = pipeline_layout(device, &[Some(scene), Some(&material_layout)]);
-        let shader = module(device, &mesh_shader(DEFAULT_HOOK));
+        let core = Core::load()?;
+        let mesh = compose_mesh(&core, DEFAULT_HOOK);
+        validate_shader(&mesh).context("Core mesh, grass, overlay or water override")?;
+        let shader = module(device, &mesh);
         let depth = pipeline(device, &depth_layout, &shader, "fs_shadow", HDR);
         let solid = variants(device, &main_layout, &shader, "fs_main", HDR);
         let wire = variants(device, &main_layout, &shader, "fs_wireframe", HDR);
-        let post = module(
-            device,
-            &format!(
-                "{COMMON}\n{FULLSCREEN}\n{}",
-                include_str!("../shaders/post.wgsl")
-            ),
+        let source = format!(
+            "{}\n{}\n{}",
+            core.get("common"),
+            core.get("fullscreen"),
+            core.get("post")
         );
+        validate_shader(&source).context("Core post override")?;
+        let post = module(device, &source);
         let water_inputs = layout(
             device,
             "refraction and reflection",
@@ -418,7 +426,11 @@ impl Passes {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        let roots = layout(device, "grass scatter", &[storage, storage, texture(false)]);
+        let roots = layout(
+            device,
+            "grass scatter",
+            &[storage, storage, texture(false), storage],
+        );
         let grass_layout = surface_layout(&roots);
         let blades = variants(device, &grass_layout, &shader, "fs_grass", HDR);
         let input_layout = layout(
@@ -443,6 +455,13 @@ impl Passes {
         let sky = pipeline(device, &low, &post, "atmosphere", HDR);
         let glow = pipeline(device, &low, &post, "bright", HDR);
         let compose = pipeline(device, &full, &post, "compose", format);
+        let scale = pipeline(
+            device,
+            &low,
+            &module(device, &compose_screen(&core, SCALE_SCREEN)),
+            "apply_effect",
+            format,
+        );
         let (group, params) = material_group(
             device,
             queue,
@@ -477,11 +496,12 @@ impl Passes {
         let resolve = pipeline(
             device,
             &pipeline_layout(device, &[Some(&resolve_layout)]),
-            &module(device, include_str!("../shaders/resolve.wgsl")),
+            &module(device, core.get("resolve")),
             "resolve_depth",
             HDR,
         );
         Ok(Self {
+            core,
             resolve,
             resolve_layout,
             material_layout,
@@ -510,6 +530,7 @@ impl Passes {
             glow,
             compose,
             compose_linear: pipeline(device, &full, &post, "compose_linear", HDR),
+            scale,
             effect: None,
             animation_cursor: 0,
             materials: HashMap::new(),
@@ -556,7 +577,7 @@ impl Passes {
     pub fn targets(&self, device: &wgpu::Device, frame: &wgpu::Buffer, w: u32, h: u32) -> Targets {
         let color = target(device, w, h, HDR);
         let depth = target(device, w, h, DEPTH_FORMAT);
-        let atmosphere = target(device, w.div_ceil(2), h.div_ceil(2), HDR);
+        let atmosphere = target(device, w.div_ceil(3), h.div_ceil(3), HDR);
         let bloom = target(device, w.div_ceil(4), h.div_ceil(4), HDR);
         let linear = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -660,13 +681,17 @@ impl Passes {
             }
             pass.draw(0..3, 0..1);
         }
-        if let (Some(effect), Some((_, input))) = (&self.effect, &t.screen) {
+        if let Some((_, input)) = &t.screen {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Script post-process"),
+                label: Some("Scale and post-process scene"),
                 color_attachments: &[Some(attachment(view))],
                 ..Default::default()
             });
-            pass.set_pipeline(&effect.pipeline);
+            pass.set_pipeline(
+                self.effect
+                    .as_ref()
+                    .map_or(&self.scale, |effect| &effect.pipeline),
+            );
             pass.set_bind_group(0, input, &[]);
             pass.set_viewport(
                 v.x as f32,
@@ -681,23 +706,32 @@ impl Passes {
     }
 }
 
+const SCALE_SCREEN: &str = "fn postProcess(uv:vec2f, size:vec2f, time:f32, params:vec4f) -> vec3f {
+    return screenSample(uv);
+}";
+
 struct ScreenEffect {
     source: String,
     params: [f32; 4],
     pipeline: wgpu::RenderPipeline,
 }
 
+#[cfg(test)]
 fn screen_shader(source: &str) -> String {
+    compose_screen(&Core::default(), source)
+}
+fn compose_screen(core: &Core, source: &str) -> String {
     format!(
-        "{source}\n{COMMON}\n{FULLSCREEN}\n{}",
-        include_str!("../shaders/screen.wgsl")
+        "{source}\n{}\n{}\n{}",
+        core.get("common"),
+        core.get("fullscreen"),
+        core.get("screen")
     )
 }
 
 impl Renderer {
     pub fn clear_post_process(&mut self) {
         self.passes.effect = None;
-        self.targets.screen = None;
     }
 
     pub fn set_post_process(&mut self, source: Option<String>, params: [f32; 4]) -> Result<()> {
@@ -711,7 +745,7 @@ impl Renderer {
             active.params = params;
             return Ok(());
         }
-        let code = screen_shader(&source);
+        let code = compose_screen(&self.passes.core, &source);
         validate_shader(&code).context(
             "Expected fn postProcess(uv:vec2f, size:vec2f, time:f32, params:vec4f) -> vec3f",
         )?;
@@ -735,11 +769,14 @@ impl Renderer {
         Ok(())
     }
 
-    pub(super) fn prepare_post_process(&mut self, uniforms: &mut FrameUniforms) {
-        let Some(effect) = &self.passes.effect else {
+    pub(super) fn prepare_post_process(&mut self, uniforms: &mut FrameUniforms, scaling: bool) {
+        if let Some(effect) = &self.passes.effect {
+            uniforms.post = effect.params;
+        } else if !scaling {
+            self.targets.screen = None;
             return;
-        };
-        uniforms.post = effect.params;
+        }
+        // Keep composition and its depth derivatives at the scene's pixel density.
         self.targets.screen.get_or_insert_with(|| {
             let [w, h] = self.target_size;
             let color = target(&self.device, w, h, HDR);
@@ -791,6 +828,9 @@ pub(crate) fn check_material_source(code: &str) -> Result<()> {
     Ok(())
 }
 fn mesh_shader(hook: &str) -> String {
+    compose_mesh(&Core::default(), hook)
+}
+fn compose_mesh(core: &Core, hook: &str) -> String {
     let deform = if hook.trim_start().starts_with("// @deform") {
         ""
     } else {
@@ -802,10 +842,12 @@ fn mesh_shader(hook: &str) -> String {
         "fn material_surface(color:vec3f,v:Varyings,n:vec3f,eye:vec3f,t:f32)->vec3f{return shade(color,v.world,n,v.uv,t);}"
     };
     format!(
-        "{hook}\n{COMMON}\n{deform}\n{adapter}\n{SHADER}\n{}\n{}\n{}",
-        include_str!("../shaders/overlay.wgsl"),
-        include_str!("../shaders/water.wgsl"),
-        include_str!("../shaders/grass.wgsl")
+        "{hook}\n{}\n{deform}\n{adapter}\n{}\n{}\n{}\n{}",
+        core.get("common"),
+        core.get("mesh"),
+        core.get("overlay"),
+        core.get("water"),
+        core.get("grass")
     )
 }
 
@@ -860,7 +902,7 @@ impl Renderer {
                 let source = if full {
                     code.clone()
                 } else {
-                    mesh_shader(&code)
+                    compose_mesh(&self.passes.core, &code)
                 };
                 let entries =
                     validate_shader(&source).with_context(|| format!("Shader for {name}"))?;
@@ -873,7 +915,7 @@ impl Renderer {
                 }
                 let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let shader = module(&self.device, &source);
-                if !full && mat.surface == Surface::Standard {
+                if !full && matches!(mat.surface, Surface::Standard | Surface::Grass) {
                     overlay = Some(variants(
                         &self.device,
                         &self.passes.overlay_layout,
@@ -956,7 +998,7 @@ impl Renderer {
             &self.queue,
             &self.passes.material_layout,
             mat,
-            Some((assets, &self.feeds)),
+            Some((assets, &self.feeds, &self.passes.core)),
             &mut animated,
             &mut density,
         )?;
@@ -1193,7 +1235,7 @@ fn material_group(
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
     mat: &Material,
-    assets: Option<(&AssetManager, &HashMap<String, Feed>)>,
+    assets: Option<(&AssetManager, &HashMap<String, Feed>, &Core)>,
     animated: &mut HashMap<String, animation::Animation>,
     density: &mut u32,
 ) -> Result<(wgpu::BindGroup, wgpu::Buffer)> {
@@ -1238,7 +1280,7 @@ fn material_group(
                 views.push(view(texture));
                 continue;
             }
-            let (assets, feeds) = assets.context("missing asset manager")?;
+            let (assets, feeds, core) = assets.context("missing asset manager")?;
             if let Some(feed) = feeds.get(path) {
                 views.push(feed.color.clone());
                 continue;
@@ -1261,7 +1303,7 @@ fn material_group(
                     if *slot == "DisplacementMap" && mat.displacement != 0. {
                         *density = detail(p.size);
                     }
-                    let graph = animation::Animation::new(device, queue, &p)?;
+                    let graph = animation::Animation::new(device, queue, &p, core)?;
                     views.push(graph.view(matches!(index, 0 | 4 | 8)));
                     animated.insert(path.clone(), graph);
                     continue;
@@ -1328,11 +1370,47 @@ fn material_group(
     Ok((group(device, layout, bindings), buffer))
 }
 
+pub(super) fn validate_core(core: &Core) -> Result<()> {
+    let sources = |c: &Core| {
+        [
+            ("Surface", compose_mesh(c, DEFAULT_HOOK)),
+            (
+                "Atmosphere",
+                format!(
+                    "{}\n{}\n{}",
+                    c.get("common"),
+                    c.get("fullscreen"),
+                    c.get("post")
+                ),
+            ),
+            ("Screen", compose_screen(c, SCALE_SCREEN)),
+            (
+                "Particles",
+                format!("{}\n{}", c.get("common"), c.get("particles")),
+            ),
+            ("Resolve", c.get("resolve").to_owned()),
+            ("NodeImage", format!("{}\n{}", c.get("graph"), c.get("mip"))),
+        ]
+    };
+    for ((label, source), (_, standard)) in sources(core).into_iter().zip(sources(&Core::default()))
+    {
+        let entries = validate_shader(&source).context(label)?;
+        for required in validate_shader(&standard)? {
+            anyhow::ensure!(
+                entries.contains(&required),
+                "{label} needs entry point {required}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn screen_program_contract() -> Result<()> {
+        validate_shader(&screen_shader(SCALE_SCREEN))?;
         let valid = "fn postProcess(uv:vec2f,size:vec2f,t:f32,p:vec4f)->vec3f{return 1.0-screenSample(uv);}";
         validate_shader(&screen_shader(valid))?;
         assert!(validate_shader(&screen_shader("fn postProcess()->f32{return 1.;}")).is_err());
@@ -1340,9 +1418,10 @@ mod tests {
     }
     #[test]
     fn validate_lighting_programs() -> Result<()> {
+        validate_core(&Core::default())?;
         validate_shader(include_str!("../shaders/resolve.wgsl"))?;
         validate_shader(&mesh_shader(DEFAULT_HOOK))?;
-        check_material_source(include_str!("../../out/assets/Prism.wgsl"))?;
+        check_material_source(include_str!("../../out/assets/Daylight/Glass.wgsl"))?;
         validate_shader(&format!(
             "{COMMON}\n{FULLSCREEN}\n{}",
             include_str!("../shaders/post.wgsl")

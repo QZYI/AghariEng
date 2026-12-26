@@ -65,7 +65,7 @@ function moveChildren(root, old, next) {
 }
 
 const nodeKinds =
-  "UV Time Color Value Image Noise Cells Checker Rings Gradient Wave Circle Square Transform Mix Add Subtract Multiply Divide Min Max Power Sine Abs Invert Contrast Brightness Threshold Grayscale Ramp Red Green Blue Alpha Combine Opacity Clamp Simplex Perlin Voronoi FBM Turbulence RidgedNoise CurlNoise Polar Twirl Mirror Repeat Kaleidoscope Distort Flow Fraction Floor Ceil Round Modulo SquareRoot Log Exp HSV HueShift Saturation Levels Curves Posterize Blur GaussianBlur Sharpen EdgeDetect Dilate Erode Bricks Hexagon Tiles Stripes Weave Sample Remap Switch Compare Swizzle".split(
+  "UV Time Color Value Image Noise TileNoise HeightNormal Cells Checker Rings Gradient Wave Circle Square Transform Mix Add Subtract Multiply Divide Min Max Power Sine Abs Invert Contrast Brightness Threshold Grayscale Ramp Red Green Blue Alpha Combine Opacity Clamp Simplex Perlin Voronoi FBM Turbulence RidgedNoise CurlNoise Polar Twirl Mirror Repeat Kaleidoscope Distort Flow Fraction Floor Ceil Round Modulo SquareRoot Log Exp HSV HueShift Saturation Levels Curves Posterize Blur GaussianBlur Sharpen EdgeDetect Dilate Erode ErodeAlpha DilateAlpha Over Screen Overlay Bricks Hexagon Tiles Stripes Weave Sample Remap Switch Compare Swizzle".split(
     " ",
   );
 class Graph {
@@ -124,8 +124,8 @@ const nodePorts = {
   UV: [], Time: [], Color: [], Value: [],
   Transform: ["UV","Offset X","Offset Y"], Mix: ["A","B","Factor"], Combine:["Red","Green","Blue"],
 };
-for (const name of ["Simplex","Perlin","Voronoi","FBM","Turbulence","RidgedNoise","CurlNoise","Polar","Twirl","Mirror","Repeat","Kaleidoscope","Bricks","Hexagon","Tiles","Stripes","Weave","Image","Noise","Cells","Checker","Rings","Gradient","Wave","Circle","Square"]) nodePorts[name]=["UV"];
-for (const name of ["Add","Subtract","Multiply","Divide","Power","Min","Max","Opacity"]) nodePorts[name]=["A","B"];
+for (const name of ["Simplex","Perlin","Voronoi","FBM","Turbulence","RidgedNoise","CurlNoise","Polar","Twirl","Mirror","Repeat","Kaleidoscope","Bricks","Hexagon","Tiles","Stripes","Weave","Image","Noise","TileNoise","Cells","Checker","Rings","Gradient","Wave","Circle","Square"]) nodePorts[name]=["UV"];
+for (const name of ["Add","Subtract","Multiply","Divide","Power","Min","Max","Opacity","Over","Screen","Overlay"]) nodePorts[name]=["A","B"];
 for (const name of nodeKinds) {
   Object.defineProperty(Graph.prototype, name === "Add" ? "Sum" : name, {
     value(options) { return this.add(name,options); }
@@ -134,17 +134,28 @@ for (const name of nodeKinds) {
 const NodeImage = Object.freeze({ Graph, Kind: enumOf(nodeKinds),Port:Object.freeze({...enumOf("UV Vector Factor Input Low High A B Red Green Blue".split(" ")),OffsetX:"Offset X",OffsetY:"Offset Y"}) });
 let nextUIId = 0;
 const tags = [
-  "BoxShape",
-  "VectorShape","BooleanGroup","VectorMask","EllipseMask","SizeConstraint","AspectConstraint",
+  "VectorShape","BooleanGroup","VectorMask","SizeConstraint","AspectConstraint",
   "ImageMask",
   "TextSpace",
   "Button",
   "UILayout",
   "ScrollableShape",
-  "Ellipse",
   "Progress",
-  "TextInput","Slider","Toggle","Checkbox","Dropdown","HorizontalScroll","Image","Ring","Divider","Star",
+  "TextInput","Slider","Toggle","Checkbox","Dropdown","HorizontalScroll","Divider",
 ];
+function vectorPreset(preset){
+  if(preset==="Oval"||preset==="Ring"){
+    const k=0.2761424;
+    const ring=Array.from({length:48},(_,i)=>[0.5+0.32*Math.cos(i*Math.PI/24),0.5+0.32*Math.sin(i*Math.PI/24)]);
+    return {points:[[0.5,0],[1,0.5],[0.5,1],[0,0.5]],handles:[[[-k,0],[k,0]],[[0,-k],[0,k]],[[k,0],[-k,0]],[[0,k],[0,-k]]],contours:preset==="Ring"?[ring]:[]};
+  }
+  if(preset==="Star")return {points:Array.from({length:10},(_,i)=>{
+    const a=2*Math.PI*(i/10-0.25),r=i%2?0.22:0.5;
+    return [0.5+r*Math.cos(a),0.5+r*Math.sin(a)];
+  })};
+  if(preset!=="Rectangle") throw TypeError("Unknown vector preset");
+  return {points:[[0,0],[1,0],[1,1],[0,1]]};
+}
 function uiStyle(props){
   if(!props)return props;
   const result={...props};
@@ -159,6 +170,10 @@ function jsx(kind, props, ...children) {
   if (typeof kind === "function") return kind({ ...props, children });
   children = children.flat(Infinity).filter((c) => c != null && c !== false);
   if (kind === "Canvas") return UI.create(props?.name, children, props?.width, props?.height);
+  if(props?.preset && (kind==="VectorShape"||kind==="VectorMask")){
+    const {preset,...rest}=props;
+    props={...vectorPreset(preset),...rest};
+  }
   if (!tags.includes(kind)) throw Error("Unknown UI element " + kind);
   return {
     ...uiStyle(props),
@@ -173,6 +188,13 @@ const uiMethods = {
   ...Object.fromEntries(
     tags.map((k) => [k, ({ children = [], ...props } = {}) => jsx(k, props, children)]),
   ),
+  // Keep old scripts loadable while the creation palette and Kind use the new set.
+  BoxShape: props=>uiMethods.VectorShape({preset:"Rectangle",...props}),
+  Ellipse: props=>uiMethods.VectorShape({preset:"Oval",...props}),
+  EllipseMask: props=>uiMethods.VectorMask({preset:"Oval",...props}),
+  Star: props=>uiMethods.VectorShape({preset:"Star",...props}),
+  Ring: props=>uiMethods.VectorShape({preset:"Ring",...props}),
+  Image: props=>uiMethods.ImageMask(props),
   Canvas: ({ children = [], ...props } = {}) => jsx("Canvas", props, children),
   Jsx: jsx,
   jsx,
@@ -193,9 +215,11 @@ const uiMethods = {
   },
   onClick(canvas, id, callback) {
     const key = canvas.Id + ":" + id;
+    const node=uiMethods.find(canvas,id);
+    if(node && ["VectorShape","BooleanGroup","ImageMask"].includes(node.kind)) node.hitTest=true;
     actions.set(key, callback);
     return trackCleanup(() => {
-      if (actions.get(key) === callback) actions.delete(key);
+      if (actions.get(key) === callback) { actions.delete(key); if(node)node.hitTest=false; }
     });
   },
 };
@@ -486,6 +510,7 @@ function notifyContact(a,b,phase,hit){
     if(!e.Active)return;
     const info={...hit,normal};
     emit(listeners,e,other,phase,info);
+    if (e.ListenerCount("contact")) e.Emit("contact",{other,phase,info});
     for(const c of e.IsDynamic?contourChildren(e,true):e.Children)if(c.Active && c.Mesh)emit(listeners,c,other,phase,info);
   };
   send(a,b,hit.normal.Scale(-1));

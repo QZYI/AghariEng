@@ -2,6 +2,15 @@
 @group(3) @binding(0) var<storage,read> roots:array<u32>;
 @group(3) @binding(1) var<storage,read> terrain:array<f32>;
 
+@group(3) @binding(3) var<storage,read> paint_map:array<u32>;
+fn painted(uv:vec2f)->f32{
+    let span=bitcast<f32>(paint_map[0]);
+    if span<=0.0{return 1.0;}
+    let p=vec2u(clamp(uv/span*256.0,vec2f(0),vec2f(255)));
+    let pixel=p.x+p.y*256u;
+    return unpack4x8unorm(paint_map[1u+pixel/4u])[pixel%4u];
+}
+
 // Packed UploadVertex, same stride as the regular vertex input.
 fn ground(i:u32)->Vertex{
     let b=roots[i]*16u;
@@ -35,13 +44,22 @@ fn random01(i:u32)->f32{
     let scale=select(vec3f(0.0001),obj.scale.xyz,abs(obj.scale.xyz)>vec3f(0.0001));
     let normal=safe_unit(rotate((mat3x3f(a.normal,b.normal,c.normal)*weights)/scale,obj.rotation.xyz));
     let dist=distance(root,frame.eye.xyz);
-    let lod=1.0-smoothstep(14.0,41.0,dist/frame.meadow.w);
+    let reach=41.0*frame.meadow.w;
+    let fraction=dist/reach;
+    let weight=painted(uv/mat.pbr.w);
+    let level=stored>>28u;
+    let outer=sqrt(42000.0/(3.141593*max(frame.grass_options.z,0.0001)))*exp2(f32(min(level,7u)));
+    let radial=distance(root.xz,frame.eye.xz)/outer;
+    let enter=select(smoothstep(0.36,0.5,radial),1.0,level==0u);
+    let ring=select(1.0,enter*(1.0-smoothstep(0.72,1.0,radial)),lattice);
+    let density=ring*(1.0-smoothstep(0.24,1.0,fraction));
+    let lod=(1.0-smoothstep(0.62,1.0,fraction))*smoothstep(0.0,0.48,weight);
     // Reject the whole tuft before sampling colors. Allow for the longest
     // wind-bent tip even at a narrow field of view.
     let clip=project(root);
     let margin=frame.meadow.x*(3.0+4.0*frame.weather.x)*(1.0+1.0/tan(frame.angles.z*0.5));
     let outside=any(abs(clip.xy)>vec2f(clip.w)+margin/vec2f(min(frame.viewport.x,1.0),1.0));
-    if outside || normal.y<0.44 || lod<=0.0 || random01(seed+2u)>min(1.0,4.0*lod) {
+    if outside || normal.y<0.44 || lod<=0.0 || random01(seed+2u)>=weight*density {
         return Varyings(vec4f(0,0,-1,1),root,normal,vec4f(0),uv,0.0,vec4f(0),root,0u);
     }
     let corners=array<vec2f,9>(vec2f(-1,0),vec2f(1,0),vec2f(-1,0.54),

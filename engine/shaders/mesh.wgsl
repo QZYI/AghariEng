@@ -157,7 +157,9 @@ fn mapped_normal(v:Varyings)->vec3f{
 
 fn grass_color(p:vec3f)->vec3f {
     let field_value=noise(p*0.32)*0.62+noise(p*1.27)*0.25+noise(p*4.1)*0.13;
-    return mix(vec3f(0.03,0.145,0.073),vec3f(0.27,0.435,0.109),smoothstep(0.275,0.825,field_value));
+    let meadow=mix(vec3f(0.024,0.108,0.058),vec3f(0.21,0.37,0.076),smoothstep(0.26,0.81,field_value));
+    let straw=smoothstep(0.57,0.81,noise(p*0.17+8.1));
+    return mix(meadow,vec3f(0.37,0.34,0.088),straw*0.46);
 }
 
 fn blocked(origin:vec3f,direction:vec3f,reach:f32)->bool{

@@ -18,6 +18,15 @@ fn noise(p:vec2f)->f32 {
     return mix(mix(hash(f),hash(f+vec2f(1,0)),t.x),
                mix(hash(f+vec2f(0,1)),hash(f+1.0),t.x),t.y);
 }
+fn tile_noise(uv:vec2f,scale:f32,phase:f32)->f32{
+    let period=max(1.0,round(scale));
+    let p=uv*period+vec2f(phase,0);
+    let a=floor(p)-period*floor(floor(p)/period);
+    let b=(a+1.0)-period*floor((a+1.0)/period);
+    let t=smoothstep(vec2f(0),vec2f(1),fract(p));
+    return mix(mix(hash(a),hash(vec2f(b.x,a.y)),t.x),
+               mix(hash(vec2f(a.x,b.y)),hash(b),t.x),t.y);
+}
 fn cells(p:vec2f,jitter:f32)->f32 {
     var d=2.0;
     for(var i=-1;i<=1;i++) {
