@@ -1483,6 +1483,14 @@ fn local_module(root: &Path, path: &Path, request: &str) -> Result<PathBuf> {
 // Each file has its own SWC module scope. Resolve the static import graph once on
 // the host, then populate the instance cache before executing each factory.
 fn transpile_typescript(source: &str, filename: &Path) -> Result<TranspiledScript> {
+    // The default entry can be virtual until the first game script is created.
+    // Empty source has no imports or source locations to resolve.
+    if source.is_empty() {
+        return Ok(TranspiledScript {
+            code: String::new(),
+            source_map: None,
+        });
+    }
     let entry = filename.canonicalize()?;
     let root = entry.parent().context("Missing script directory")?;
     let mut paths = vec![entry.clone()];
@@ -1566,6 +1574,19 @@ fn transpile_typescript(source: &str, filename: &Path) -> Result<TranspiledScrip
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_game_does_not_require_an_entry_file() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("aghari-virtual-{}.ts", std::process::id()));
+        assert!(!path.try_exists()?);
+        let empty = transpile_typescript("", &path)?;
+        assert!(empty.code.is_empty() && empty.source_map.is_none());
+        assert!(
+            game_source(&path).is_err(),
+            "explicit paths still require a file"
+        );
+        Ok(())
+    }
 
     #[test]
     fn local_imports_animation_and_runtime_contracts() -> Result<()> {
