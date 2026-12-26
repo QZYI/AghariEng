@@ -34,9 +34,21 @@ pub(super) struct Meadow {
     field: Field,
     pub group: wgpu::BindGroup,
     pub vertices: u32,
+    coverage: wgpu::Buffer,
+    last: Option<Arc<Vec<u8>>>,
 }
 
 impl Meadow {
+    pub fn paint(&mut self, queue: &wgpu::Queue, layer: Option<&overlay::Layer>) {
+        if let Some(layer) = layer
+            && let Some(map) = &layer.grass
+            && self.last.as_ref().is_none_or(|old| !Arc::ptr_eq(old, map))
+        {
+            queue.write_buffer(&self.coverage, 0, bytemuck::bytes_of(&layer.params[0][3]));
+            queue.write_buffer(&self.coverage, 4, map);
+            self.last = Some(map.clone());
+        }
+    }
     pub fn matches(&self, mesh: &GpuMesh, field: Field) -> bool {
         self.mesh == mesh.vertex_buffer && self.field == field
     }
@@ -65,6 +77,13 @@ impl Meadow {
                 bytemuck::cast_slice(&triangles)
             },
         });
+        // Zero-initialized span selects full coverage for ordinary mesh materials.
+        let coverage = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Grass paint"),
+            size: 4 + crate::terrain_weights::COUNT as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("meadow geometry"),
             layout,
@@ -78,12 +97,18 @@ impl Meadow {
                     resource: mesh.vertex_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: coverage.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(floor),
                 },
             ],
         });
         Self {
+            coverage,
+            last: None,
             mesh: mesh.vertex_buffer.clone(),
             field,
             group,

@@ -360,6 +360,8 @@ impl Studio {
                             ui.set_clip_rect(frame.viewport);
                             let mut view = View {
                                 editing: false,
+                                tool: Default::default(),
+                                frames: Default::default(),
                                 images: &mut self.images,
                                 assets: frame.assets,
                                 selected: &mut self.selected,
@@ -540,11 +542,20 @@ impl Studio {
                                                 );
                                             }
                                         });
-                                    ui.add(
-                                        egui::Slider::new(&mut zoom, 0.05..=10.)
-                                            .logarithmic(true)
-                                            .text("Zoom"),
-                                    );
+                                    if header.width() > 1010. {
+                                        ui.add(
+                                            egui::Slider::new(&mut zoom, 0.05..=10.)
+                                                .logarithmic(true)
+                                                .text("Zoom"),
+                                        );
+                                    } else {
+                                        ui.add(
+                                            egui::DragValue::new(&mut zoom)
+                                                .range(0.05..=10.)
+                                                .speed(0.01)
+                                                .suffix("×"),
+                                        );
+                                    }
                                     ui.toggle_value(&mut self.layers.grid, "Grid")
                                         .on_hover_text("Show design grid");
                                     ui.add(
@@ -594,8 +605,13 @@ impl Studio {
                                                 self.layers.pan = Vec2::ZERO;
                                             }
                                             if key("Escape") {
-                                                self.selected.clear();
-                                                self.layers.multiple.clear();
+                                                if self.layers.tool != canvas::vector::Tool::Move {
+                                                    self.layers.tool = canvas::vector::Tool::Move;
+                                                    self.layers.stroke.clear();
+                                                } else {
+                                                    self.selected.clear();
+                                                    self.layers.multiple.clear();
+                                                }
                                             }
                                         });
                                     }
@@ -722,7 +738,79 @@ fn edit_canvas(
     images: &mut Images,
     frame: &Frame<'_>,
 ) -> bool {
-    let (left, work, inspector) = areas;
+    let (left, mut work, inspector) = areas;
+    use canvas::vector::Tool;
+    if !layers.motion_open {
+        let bar = work.with_max_y(work.top() + 34.);
+        work.min.y += 36.;
+        ui.painter().rect_filled(bar, 5., INK);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink(3.)), |ui| {
+            ui.set_clip_rect(bar);
+            egui::ScrollArea::horizontal()
+                .id_salt("drawing-tools")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.;
+                        for (tool, name, key, hint) in [
+                            (Tool::Move, "Move", egui::Key::V, "Move or resize · V"),
+                            (
+                                Tool::Points,
+                                "Points",
+                                egui::Key::P,
+                                "Click edge to insert, drag points · P",
+                            ),
+                            (
+                                Tool::Bend,
+                                "Bend",
+                                egui::Key::B,
+                                "Drag an anchor to bend · B",
+                            ),
+                            (
+                                Tool::Pencil,
+                                "Pencil",
+                                egui::Key::D,
+                                "Free draw a closed vector · D",
+                            ),
+                            (Tool::Rectangle, "Rect", egui::Key::R, "Draw rectangle · R"),
+                            (Tool::Oval, "Oval", egui::Key::O, "Draw ellipse · O"),
+                            (Tool::Text, "Text", egui::Key::T, "Place text · T"),
+                        ] {
+                            if ui
+                                .selectable_label(
+                                    layers.tool == tool,
+                                    if bar.width() < 530. { key.name() } else { name },
+                                )
+                                .on_hover_text(hint)
+                                .clicked()
+                                || (!ui.ctx().egui_wants_keyboard_input()
+                                    && ui.input(|i| i.modifiers.is_none() && i.key_pressed(key)))
+                            {
+                                layers.tool = tool;
+                                layers.stroke.clear();
+                            }
+                        }
+                        ui.separator();
+                        use crate::icons::Icon;
+                        for ((_, name, binding), icon) in crate::csg::TOOLS.into_iter().zip([
+                            Icon::Union,
+                            Icon::Subtract,
+                            Icon::Intersect,
+                            Icon::Separate,
+                        ]) {
+                            if crate::icons::button(
+                                ui,
+                                icon,
+                                &format!("{name}   {binding}"),
+                                false,
+                                PINK,
+                            ) {
+                                layers.boolean_action = Some(name);
+                            }
+                        }
+                    })
+                });
+        });
+    }
     let motion = layers.motion_open;
     let mut add = None;
     let mut changed = false;
@@ -779,7 +867,7 @@ fn edit_canvas(
         layers.multiple.clear();
     }
     layers.multiple.retain(|p| canvas.at(p).is_some());
-    let mut op = None;
+    let mut op = layers.boolean_action.take();
     if !motion && !ui.ctx().egui_wants_keyboard_input() {
         for (_, label, shortcut) in crate::csg::TOOLS {
             if ui.input(|i| frame.prefs.pressed(i, shortcut)) {
@@ -854,6 +942,14 @@ fn edit_canvas(
                         layers.issue.clear();
                     }
                 }
+                let mask_fill = selected.split_last().is_some_and(|(_, parent)| {
+                    canvas.at(parent).is_some_and(|e| {
+                        !matches!(
+                            e.kind.as_str(),
+                            "UILayout" | "HorizontalScroll" | "ScrollableShape"
+                        )
+                    })
+                });
                 if let Some(e) = canvas.at(selected) {
                     ui.horizontal(|ui| {
                         ui.colored_label(TEAL, egui::RichText::new(&e.kind).strong());
@@ -874,10 +970,9 @@ fn edit_canvas(
                         rename.request_focus();
                     }
                     changed |= rename.changed();
-                    if !matches!(
-                        e.kind.as_str(),
-                        "ImageMask" | "SizeConstraint" | "AspectConstraint"
-                    ) {
+                    if !(matches!(e.kind.as_str(), "SizeConstraint" | "AspectConstraint")
+                        || (mask_fill && e.kind == "ImageMask"))
+                    {
                         ui.horizontal(|ui| {
                             changed |= number(ui, "X", &mut e.x, -16384.);
                             changed |= number(ui, "Y", &mut e.y, -16384.);
@@ -990,8 +1085,59 @@ fn edit_canvas(
                             );
                         }
                         "VectorShape" | "VectorMask" => {
-                            ui.small("Double-click an edge to split · Alt-drag a point to curve");
-                            if ui.button("Add point").clicked() && e.points.len() < 4096 {
+                            ui.horizontal_wrapped(|ui| {
+                                for preset in ["Rectangle", "Oval", "Star", "Ring"] {
+                                    if ui
+                                        .button(preset)
+                                        .on_hover_text("Replace path with editable preset")
+                                        .clicked()
+                                    {
+                                        canvas::vector::preset(e, preset);
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            ui.small("P · Click edge to add   B · Drag anchor to bend");
+                            ui.add(
+                                egui::Slider::new(&mut layers.simplify, 0.0..=24.)
+                                    .text("Simplify")
+                                    .suffix(" px"),
+                            );
+                            let size = vec2(e.width, e.height);
+                            if layers.simplify > 0. {
+                                let path =
+                                    canvas::vector::path(e, Rect::from_min_size(Pos2::ZERO, size));
+                                let result = canvas::vector::simplify(&path, layers.simplify);
+                                if ui
+                                    .add_enabled(
+                                        result.len() < e.points.len()
+                                            || (!e.handles.is_empty()
+                                                && result.len()
+                                                    + e.contours
+                                                        .iter()
+                                                        .map(Vec::len)
+                                                        .sum::<usize>()
+                                                    <= 4096),
+                                        egui::Button::new(format!(
+                                            "Apply · {} points",
+                                            result.len()
+                                        )),
+                                    )
+                                    .on_hover_text("Approximate curves with straight segments")
+                                    .clicked()
+                                {
+                                    e.points = result
+                                        .into_iter()
+                                        .map(|p| (p.to_vec2() / size).into())
+                                        .collect();
+                                    e.handles.clear();
+                                    changed = true;
+                                }
+                            }
+                            if ui.button("Add point").clicked()
+                                && e.points.len() + e.contours.iter().map(Vec::len).sum::<usize>()
+                                    < 4096
+                            {
                                 canvas::vector::split(e, e.points.len() - 1, 0.5);
                                 changed = true;
                             }
@@ -1006,10 +1152,9 @@ fn edit_canvas(
                     if matches!(e.kind.as_str(), "EllipseMask" | "VectorMask") {
                         changed |= ui.checkbox(&mut e.inverse, "Invert mask").changed();
                     }
-                    if !matches!(
-                        e.kind.as_str(),
-                        "ImageMask" | "SizeConstraint" | "AspectConstraint"
-                    ) {
+                    if !(matches!(e.kind.as_str(), "SizeConstraint" | "AspectConstraint")
+                        || (mask_fill && e.kind == "ImageMask"))
+                    {
                         ui.separator();
                         changed |= layers::properties(ui, e);
                     }
@@ -1066,9 +1211,17 @@ fn edit_canvas(
     }
     grid(ui, work, layers.pan);
     let target = ui.interact(work, ui.scope_id().with("drop"), Sense::click_and_drag());
+    let drawing = !motion
+        && layers.preview.is_none()
+        && matches!(
+            layers.tool,
+            Tool::Pencil | Tool::Rectangle | Tool::Oval | Tool::Text
+        );
     let previous = selected.clone();
     let mut view = View {
         editing: true,
+        tool: layers.tool,
+        frames: Default::default(),
         images,
         assets: frame.assets,
         selected,
@@ -1104,6 +1257,10 @@ fn edit_canvas(
     let rect = ui
         .scope_builder(egui::UiBuilder::new().max_rect(work), |ui| {
             ui.set_clip_rect(work);
+            if drawing {
+                ui.disable();
+                ui.set_opacity(1.);
+            }
             if let Some(t) = layers.preview {
                 let mut copy = canvas.clone();
                 fn pose(list: &mut [Element], time: f32) {
@@ -1134,6 +1291,98 @@ fn edit_canvas(
         (1., TEAL.gamma_multiply(0.65)),
         egui::StrokeKind::Outside,
     );
+    layers.tool = view.tool;
+    if drawing {
+        if pointer.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        let (pressed, released, down, p) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.primary_down(),
+                i.pointer.interact_pos(),
+            )
+        });
+        if pressed {
+            layers.stroke.clear();
+            if let Some(p) = pointer.filter(|&p| rect.contains(p)) {
+                layers.stroke.push(p);
+            }
+        }
+        if let Some(&start) = layers.stroke.first()
+            && let Some(p) = p
+        {
+            let p = rect.clamp(p);
+            let bounds = Rect::from_two_pos(start, p);
+            let painter = ui.painter_at(work);
+            let line = (1.8, TEAL);
+            match layers.tool {
+                Tool::Pencil => {
+                    if layers.stroke.len() < 4096 && layers.stroke.last().unwrap().distance(p) > 2.
+                    {
+                        layers.stroke.push(p);
+                    }
+                    painter.add(egui::Shape::line(layers.stroke.clone(), line));
+                }
+                Tool::Oval => {
+                    painter.add(egui::epaint::EllipseShape::stroke(
+                        bounds.center(),
+                        bounds.size() * 0.5,
+                        line,
+                    ));
+                }
+                _ => {
+                    painter.rect_stroke(bounds, 0., line, egui::StrokeKind::Inside);
+                }
+            }
+            if released {
+                let mut item = Element::default();
+                let mut bounds = bounds;
+                if layers.tool == Tool::Pencil {
+                    let pts = canvas::vector::simplify(&layers.stroke, 1.5);
+                    layers.stroke.clear();
+                    if pts.len() < 3 {
+                        return changed;
+                    }
+                    bounds = Rect::from_points(&pts);
+                    item.points = pts
+                        .into_iter()
+                        .map(|p| ((p - bounds.min) / bounds.size().max(Vec2::splat(0.001))).into())
+                        .collect();
+                } else if layers.tool == Tool::Oval {
+                    canvas::vector::preset(&mut item, "Oval");
+                } else if layers.tool == Tool::Text {
+                    item.kind = "TextSpace".into();
+                    item.text = "Text".into();
+                    item.color = [255; 4];
+                }
+                let at = (bounds.min - rect.min) / view.scale;
+                item.x = at.x;
+                item.y = at.y;
+                if bounds.width() > 2. && bounds.height() > 2. {
+                    item.width = (bounds.width() / view.scale).min(32768.);
+                    item.height = (bounds.height() / view.scale).min(32768.);
+                }
+                let mut used = std::collections::BTreeSet::new();
+                layers::names(&canvas.children, &mut used);
+                item.id = (1..)
+                    .map(|i| format!("{}{i}", item.kind))
+                    .find(|id| !used.contains(id))
+                    .unwrap();
+                *view.selected = vec![canvas.children.len()];
+                canvas.children.push(item);
+                layers.multiple.clear();
+                layers.stroke.clear();
+                layers.tool = Tool::Move;
+                return true;
+            }
+        }
+        if !down {
+            layers.stroke.clear();
+        }
+        return changed;
+    }
     let grip = Rect::from_center_size(rect.center_bottom() + vec2(0., 6.), vec2(68., 8.));
     if work.contains(grip.center()) {
         let drag = ui
@@ -1148,7 +1397,7 @@ fn edit_canvas(
     }
     if layers.preview.is_none() {
         let extend = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-        if target.double_clicked() {
+        if target.clicked() && layers.tool == Tool::Move && !view.changed {
             view.selected.clear();
             layers.multiple.clear();
         }
@@ -1169,7 +1418,7 @@ fn edit_canvas(
             }
         }
         // egui drops press_origin on release. Keep it through the commit frame.
-        if target.dragged_by(egui::PointerButton::Primary) {
+        if layers.tool == Tool::Move && target.dragged_by(egui::PointerButton::Primary) {
             layers.marquee_start = ui.input(|i| i.pointer.press_origin());
         }
         let release = target.drag_stopped_by(egui::PointerButton::Primary);
@@ -1197,10 +1446,7 @@ fn edit_canvas(
                         && !layers.multiple.contains(path)
                         && canvas.at(path).is_some_and(|e| {
                             !e.locked
-                                && !matches!(
-                                    e.kind.as_str(),
-                                    "ImageMask" | "AspectConstraint" | "SizeConstraint"
-                                )
+                                && !matches!(e.kind.as_str(), "AspectConstraint" | "SizeConstraint")
                         })
                     {
                         layers.multiple.push(path.clone());
@@ -1252,7 +1498,7 @@ fn edit_canvas(
             .filter(|(_, r)| r.contains(pos))
             .max_by_key(|(k, _)| k.len())
             && let Some(el) = canvas.at(path)
-            && el.kind == "Image"
+            && matches!(el.kind.as_str(), "Image" | "ImageMask")
             && !el.locked
         {
             el.image = payload.1.clone();
@@ -1260,7 +1506,7 @@ fn edit_canvas(
             return true;
         }
         image = Some(payload.1.clone());
-        add = Some(("Image".into(), Some(pos)));
+        add = Some(("ImageMask".into(), Some(pos)));
     }
     if let Some((kind, drop)) = add {
         let mut parent = if let Some(p) = drop {
@@ -1283,11 +1529,39 @@ fn edit_canvas(
         while canvas.at(&parent).is_some_and(|e| modifier(&e.kind)) {
             parent.pop();
         }
-        if modifier(&kind) && parent.is_empty() {
+        if drop.is_none()
+            && !modifier(&kind)
+            && canvas
+                .at(&parent)
+                .is_some_and(|p| !matches!(p.kind.as_str(), "UILayout" | "ScrollableShape"))
+        {
+            parent.pop();
+        }
+        if modifier(&kind) && kind != "ImageMask" && parent.is_empty() {
             layers.issue = format!("Select a layer or drop {kind} onto a shape.");
             return changed;
         }
-        let base = view.bounds.get(&parent).copied().unwrap_or(rect);
+        if kind == "ImageMask"
+            && let Some(parent_element) = canvas.at(&parent)
+            && !matches!(
+                parent_element.kind.as_str(),
+                "UILayout" | "ScrollableShape" | "HorizontalScroll"
+            )
+            && let Some((index, c)) = parent_element
+                .children
+                .iter_mut()
+                .enumerate()
+                .find(|(_, c)| c.kind == "ImageMask")
+        {
+            if let Some(key) = image {
+                c.image = key;
+                changed = true;
+            }
+            parent.push(index);
+            *view.selected = parent;
+            return changed;
+        }
+        let base = view.frames.get(&parent).copied().unwrap_or(rect);
         let p = drop.map_or(vec2(12., 12.), |p| (p - base.min) / view.scale);
         let mut e = Element {
             image: image.unwrap_or_default(),
@@ -1325,7 +1599,7 @@ fn edit_canvas(
             e.width = 320.;
             e.height = 240.;
         }
-        if kind == "ImageMask" {
+        if kind == "ImageMask" && e.image.is_empty() {
             e.image = frame.catalog.images.first().cloned().unwrap_or_default();
         }
         let mut used = std::collections::BTreeSet::new();

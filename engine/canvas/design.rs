@@ -101,7 +101,7 @@ pub fn layout(parent: &Element, size: Vec2) -> Vec<Option<Rect>> {
         .children
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.visible && c.kind != "ImageMask")
+        .filter(|(_, c)| c.visible)
     {
         let mut preferred = dims([c.width, c.height]);
         if parent.align == "Stretch" {

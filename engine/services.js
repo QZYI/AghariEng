@@ -96,7 +96,7 @@ function applySpatialComponents(entity, components) {
   entity.Queryable=components.queryable ?? true;
   entity.Layer=components.layer ?? 0;
   Object.assign(entity.ProjectionBox,components.projection);
-  entity.Curve = curve ? new BezierCurveData(curve.points, curve.range) : null;
+  entity.Curve = curve ? new BezierCurveData(curve.points, curve.range,curve.kind) : null;
 }
 
 class BezierCurveData {
@@ -107,7 +107,7 @@ class BezierCurveData {
       [1, 2, 0],
       [2, 0, 0],
     ],
-    range = [0, 1],
+    range = [0, 1], kind="Bezier",
   ) {
     if(Array.isArray(points))points=points.map(vectorArray);
     if (
@@ -122,13 +122,42 @@ class BezierCurveData {
       throw RangeError("Expected four XYZ points and increasing range");
     this.points = points.map((p) => [...p]);
     this.range = [...range];
+    this.kind = kind;
   }
+  parameterAt(progress,scale=[1,1,1]) {
+    if(!Number.isFinite(progress)) throw RangeError("Expected finite progress");
+    const [a,b]=this.range;
+    if(progress<=0)return a;
+    if(progress>=1)return b;
+    // Recompute after direct edits to the points, range or world scale.
+    const steps=this.kind==="Polyline"?3:192;
+    const lengths=[0];
+    let last=vectorArray(this.Sample(a));
+    for(let i=1;i<=steps;i++){
+      const next=vectorArray(this.Sample(a+(b-a)*i/steps));
+      lengths.push(lengths[i-1]+Math.hypot(...next.map((x,j)=>(x-last[j])*scale[j])));
+      last=next;
+    }
+    const target=progress*lengths[steps];
+    if(target===0)return a;
+    const i=lengths.findIndex(d=>d>=target);
+    return a+(b-a)*(i-1+(target-lengths[i-1])/(lengths[i]-lengths[i-1]))/steps;
+  }
+  SampleProgress(progress){return this.Sample(this.parameterAt(progress));}
   Sample(value) {
     if (!Number.isFinite(value)) throw RangeError("Expected a finite curve parameter");
     const [a, b] = this.range;
     const t = Math.max(0, Math.min(1, (value - a) / (b - a))),
       s = 1 - t;
     const [p, q, r, u] = this.points;
+    if(this.kind==="Circle") {
+      const angle=t*2*Math.PI;
+      return new Vector3(...p.map((x,i)=>x+(q[i]-x)*Math.cos(angle)+(r[i]-x)*Math.sin(angle)));
+    }
+    if(this.kind==="Polyline"){
+      const k=Math.min(2,Math.floor(t*3));
+      return new Vector3(...this.points[k].map((x,i)=>x+(this.points[k+1][i]-x)*(t*3-k)));
+    }
     return new Vector3(
       ...p.map((x, i) => s ** 3 * x + 3 * s * s * t * q[i] + 3 * s * t * t * r[i] + t ** 3 * u[i]),
     );

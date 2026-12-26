@@ -134,17 +134,28 @@ for (const name of nodeKinds) {
 const NodeImage = Object.freeze({ Graph, Kind: enumOf(nodeKinds),Port:Object.freeze({...enumOf("UV Vector Factor Input Low High A B Red Green Blue".split(" ")),OffsetX:"Offset X",OffsetY:"Offset Y"}) });
 let nextUIId = 0;
 const tags = [
-  "BoxShape",
-  "VectorShape","BooleanGroup","VectorMask","EllipseMask","SizeConstraint","AspectConstraint",
+  "VectorShape","BooleanGroup","VectorMask","SizeConstraint","AspectConstraint",
   "ImageMask",
   "TextSpace",
   "Button",
   "UILayout",
   "ScrollableShape",
-  "Ellipse",
   "Progress",
-  "TextInput","Slider","Toggle","Checkbox","Dropdown","HorizontalScroll","Image","Ring","Divider","Star",
+  "TextInput","Slider","Toggle","Checkbox","Dropdown","HorizontalScroll","Divider",
 ];
+function vectorPreset(preset){
+  if(preset==="Oval"||preset==="Ring"){
+    const k=0.2761424;
+    const ring=Array.from({length:48},(_,i)=>[0.5+0.32*Math.cos(i*Math.PI/24),0.5+0.32*Math.sin(i*Math.PI/24)]);
+    return {points:[[0.5,0],[1,0.5],[0.5,1],[0,0.5]],handles:[[[-k,0],[k,0]],[[0,-k],[0,k]],[[k,0],[-k,0]],[[0,k],[0,-k]]],contours:preset==="Ring"?[ring]:[]};
+  }
+  if(preset==="Star")return {points:Array.from({length:10},(_,i)=>{
+    const a=2*Math.PI*(i/10-0.25),r=i%2?0.22:0.5;
+    return [0.5+r*Math.cos(a),0.5+r*Math.sin(a)];
+  })};
+  if(preset!=="Rectangle") throw TypeError("Unknown vector preset");
+  return {points:[[0,0],[1,0],[1,1],[0,1]]};
+}
 function uiStyle(props){
   if(!props)return props;
   const result={...props};
@@ -159,6 +170,10 @@ function jsx(kind, props, ...children) {
   if (typeof kind === "function") return kind({ ...props, children });
   children = children.flat(Infinity).filter((c) => c != null && c !== false);
   if (kind === "Canvas") return UI.create(props?.name, children, props?.width, props?.height);
+  if(props?.preset && (kind==="VectorShape"||kind==="VectorMask")){
+    const {preset,...rest}=props;
+    props={...vectorPreset(preset),...rest};
+  }
   if (!tags.includes(kind)) throw Error("Unknown UI element " + kind);
   return {
     ...uiStyle(props),
@@ -173,6 +188,13 @@ const uiMethods = {
   ...Object.fromEntries(
     tags.map((k) => [k, ({ children = [], ...props } = {}) => jsx(k, props, children)]),
   ),
+  // Keep old scripts loadable while the creation palette and Kind use the new set.
+  BoxShape: props=>uiMethods.VectorShape({preset:"Rectangle",...props}),
+  Ellipse: props=>uiMethods.VectorShape({preset:"Oval",...props}),
+  EllipseMask: props=>uiMethods.VectorMask({preset:"Oval",...props}),
+  Star: props=>uiMethods.VectorShape({preset:"Star",...props}),
+  Ring: props=>uiMethods.VectorShape({preset:"Ring",...props}),
+  Image: props=>uiMethods.ImageMask(props),
   Canvas: ({ children = [], ...props } = {}) => jsx("Canvas", props, children),
   Jsx: jsx,
   jsx,
@@ -193,9 +215,11 @@ const uiMethods = {
   },
   onClick(canvas, id, callback) {
     const key = canvas.Id + ":" + id;
+    const node=uiMethods.find(canvas,id);
+    if(node && ["VectorShape","BooleanGroup","ImageMask"].includes(node.kind)) node.hitTest=true;
     actions.set(key, callback);
     return trackCleanup(() => {
-      if (actions.get(key) === callback) actions.delete(key);
+      if (actions.get(key) === callback) { actions.delete(key); if(node)node.hitTest=false; }
     });
   },
 };

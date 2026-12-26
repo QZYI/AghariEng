@@ -6,15 +6,17 @@ use wgpu::BindingResource as Resource;
 #[derive(Clone, PartialEq)]
 pub struct Layer {
     pub slot: u8,
+    pub grass: Option<Arc<Vec<u8>>>,
     pub weights: Option<Arc<Vec<u8>>>,
     pub params: [[f32; 4]; 5],
 }
 impl Layer {
-    pub fn paint(slot: u8, weights: Arc<Vec<u8>>, span: f32) -> Self {
+    pub fn paint(slot: u8, weights: Arc<Vec<u8>>, span: f32, grass: Option<Arc<Vec<u8>>>) -> Self {
         let mut params = [[0.; 4]; 5];
         params[0][3] = span * 0.25;
         Self {
             slot,
+            grass,
             weights: Some(weights),
             params,
         }
@@ -34,6 +36,7 @@ impl Layer {
         params[4] = [p.depth, p.distance, p.angle_fade, p.opacity];
         Self {
             slot: 255,
+            grass: None,
             weights: None,
             params,
         }

@@ -139,15 +139,24 @@ impl Default for Body {
         }
     }
 }
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+pub enum CurveKind {
+    #[default]
+    Bezier,
+    Circle,
+    Polyline,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BezierCurve {
+    pub kind: CurveKind,
     pub points: [[f32; 3]; 4],
     pub range: [f32; 2],
 }
 impl Default for BezierCurve {
     fn default() -> Self {
         Self {
+            kind: CurveKind::Bezier,
             points: [[-2., 0., 0.], [-1., 2., 0.], [1., 2., 0.], [2., 0., 0.]],
             range: [0., 1.],
         }
@@ -224,7 +233,7 @@ impl Components {
                     .chain(&curve.range)
                     .all(|x| x.is_finite())
                     && curve.range[0] < curve.range[1],
-                "invalid Bezier points or range"
+                "invalid curve points or range"
             );
         }
         if let Some(b) = &self.body {

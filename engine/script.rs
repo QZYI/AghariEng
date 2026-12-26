@@ -25,6 +25,9 @@ pub struct PostChange {
 }
 #[derive(Deserialize)]
 pub struct Controls {
+    pub size: Option<[u32; 2]>,
+    pub render_size: Option<[u32; 2]>,
+    pub fullscreen: Option<bool>,
     pub title: Option<String>,
     pub clipboard: Option<String>,
     pub post: Option<PostChange>,
@@ -35,6 +38,9 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            size: None,
+            render_size: None,
+            fullscreen: None,
             title: None,
             clipboard: None,
             post: None,
@@ -356,6 +362,12 @@ impl GameRuntime {
             resolution,
             "",
             &serde_json::json!({"name":"Default","settings":{}}),
+            WindowInfo {
+                width: resolution[0],
+                height: resolution[1],
+                pixel_density: 1.,
+                ..Default::default()
+            },
         )
     }
     pub fn start(
@@ -365,6 +377,7 @@ impl GameRuntime {
         resolution: [u32; 2],
         name: &str,
         play_context: &serde_json::Value,
+        window: WindowInfo,
     ) -> Result<(Self, Vec<SceneEntity>)> {
         let source = std::fs::read_to_string(path)?;
         let transpiled = transpile_typescript(&source, path)?;
@@ -386,6 +399,7 @@ impl GameRuntime {
             source_map: transpiled.source_map,
         };
         runtime.isolate.set_slot(SceneScope(name.to_owned()));
+        runtime.window_info(window);
         runtime.set_mesh_library(mesh_library)?;
         runtime.invoke_host(
             "transition",
@@ -465,6 +479,9 @@ impl GameRuntime {
             false,
         )?;
         Ok(())
+    }
+    pub fn window_info(&mut self, window: WindowInfo) {
+        self.isolate.set_slot(window);
     }
     pub fn input(&mut self, events: &[serde_json::Value]) -> Result<()> {
         self.invoke_host(
@@ -705,6 +722,23 @@ impl GameRuntime {
                 );
             }
             self.controls.post = Some(change);
+        }
+        if let Some(size) = frame.controls.render_size {
+            anyhow::ensure!(
+                size.iter().all(|n| (1..=4096).contains(n)),
+                "Render width and height must be integers from 1 to 4096 pixels"
+            );
+        }
+        self.controls.render_size = frame.controls.render_size;
+        if let Some([w, h]) = frame.controls.size {
+            anyhow::ensure!(
+                (720..=7680).contains(&w) && (480..=4320).contains(&h),
+                "Invalid window size"
+            );
+            self.controls.size = Some([w, h]);
+        }
+        if let Some(value) = frame.controls.fullscreen {
+            self.controls.fullscreen = Some(value);
         }
         if let Some(title) = frame.controls.title {
             anyhow::ensure!(
@@ -1025,6 +1059,17 @@ fn parse_script_stack_location(stack: &str, script_path: &Path) -> Option<(u32, 
 }
 
 struct SceneScope(String);
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInfo {
+    pub width: u32,
+    pub height: u32,
+    pub pixel_density: f32,
+    pub fullscreen: bool,
+    pub focused: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+}
 fn project_io(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
@@ -1048,9 +1093,15 @@ fn project_io(
                 crate::project::prefab(&crate::assets::AssetManager::project(scene)?, &key)?
             }
             "additive" => crate::project::load(&key)?.entities,
+            "window" => {
+                return Ok(serde_json::to_string(
+                    scope.get_slot::<WindowInfo>().context("No active window")?,
+                )?);
+            }
             "os" => {
                 return Ok(serde_json::json!({
                     "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,
+                    "family":std::env::consts::FAMILY,"pointerBits":usize::BITS,"debug":cfg!(debug_assertions),"engineVersion":env!("CARGO_PKG_VERSION"),
                     "processors":std::thread::available_parallelism()?.get()
                 })
                 .to_string());
@@ -1063,6 +1114,19 @@ fn project_io(
                     "WGSL file exceeds 256 KiB"
                 );
                 return std::fs::read_to_string(&path).with_context(|| format!("Reading {key}"));
+            }
+            "material" => {
+                anyhow::ensure!(key.ends_with(".mat"), "Expected a material asset");
+                let assets = crate::assets::AssetManager::project(scene)?;
+                let mut mat: crate::material::Material =
+                    serde_json::from_slice(&std::fs::read(assets.resolve(&key)?)?)?;
+                mat.scope(&key)?;
+                if let Some(path) = &mat.shader {
+                    anyhow::ensure!(path.ends_with(".wgsl"), "Expected WGSL");
+                    let source = std::fs::read_to_string(assets.resolve(path)?)?;
+                    mat.bind_fields(&crate::material::declarations(&source)?);
+                }
+                return Ok(serde_json::to_string(&mat)?);
             }
             "physical" => {
                 anyhow::ensure!(key.ends_with(".mat"), "Expected a material asset");
@@ -1174,6 +1238,8 @@ fn compile_context(
                 include_str!("spatial.js"),
                 "\n",
                 include_str!("events.js"),
+                "\n",
+                include_str!("fun.js"),
                 "\n",
                 include_str!("scene.js"),
                 "\n",
@@ -1307,6 +1373,7 @@ fn builtin(module: &str) -> Result<&'static str> {
         "engine/physics" => "Physics",
         "engine/storage" => "Storage",
         "engine/os" => "OS",
+        "engine/ILoveFunStuff" => "ILoveFunStuff",
         _ => bail!("Unsupported script module {module}"),
     })
 }
@@ -1504,6 +1571,93 @@ return Physics.Gravity[1]===-20&&p.X===50&&p.Y===25&&errors===4&&player.owner===
         game.shutdown()
     }
     #[test]
+    fn named_material_curves_and_host_tools() -> Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/tests/ripple.ts");
+        let (mut game, _) = GameRuntime::load(&path, &[])?;
+        game.execute_console(r#"(()=>{
+            const k=Material.Load("Daylight/Glass.mat");
+            const initial=Material.GetFloat(k,"Reflection");
+            Material.SetFloat(k,"Reflection",0.125);
+            const c=Construct.BezierCurve("uneven",[[0,0,0],[0,0,0],[0,0,0],[8,0,0]],[-2,7]);
+            const p=Construct.PolylineCurve("corners",[[0,0,0],[1,0,0],[1,3,0],[1,3,2]]);
+            const circle=Construct.CircularCurve("orbit",2);
+            c.Annotations.testTag=5;
+            OS.SetWindowSize(800,600);OS.SetFullscreen(false);
+            return Math.abs(initial-0.72)<1e-5 && Material.GetFloat(k,"Reflection")===0.125 &&
+              Math.abs(c.SampleProgress(0.5).X-4)<0.001 && Math.abs(p.SampleProgress(0.5).Y-2)<1e-10 &&
+              Math.abs(circle.Curve.SampleProgress(0.25).Z-2)<0.001 &&
+              Scene.FindByAnnotation("testTag",5)===c && OS.DateTime(0,true).year===1970 &&
+              OS.MonotonicTime()>=0 && OS.GetWindowInfo().width===960 && ILoveFunStuff.Scramble("Hi",1)==="Hi" &&
+              ILoveFunStuff.Confetti(0.3,4,0).length===4 && UI.VectorShape({preset:"Ring"}).contours.length===1;
+        })()"#)?;
+        assert_eq!(
+            game.debug_state()?.console_lines.last().unwrap().message,
+            "true"
+        );
+        game.snapshot()?;
+        assert_eq!(game.controls.size, Some([800, 600]));
+        assert_eq!(game.controls.fullscreen, Some(false));
+        game.shutdown()
+    }
+    #[test]
+    fn render_resolution_is_scene_local_and_independent_of_screen_pixels() -> Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/tests/ripple.ts");
+        let (mut game, _) = GameRuntime::load(&path, &[])?;
+        game.set_resolution(960, 540)?;
+        game.execute_console(
+            r#"(() => {
+            if (Scene.RenderResolution.Width !== 960) return false;
+            Scene.SetRenderResolution(320, 200);
+            for (const n of [0, -1, 0.5, 4097, NaN, Infinity, "1"]) {
+                for (const args of [[n, 1], [1, n]]) {
+                    try { Scene.SetRenderResolution(...args); return false; }
+                    catch (e) { if (!(e instanceof RangeError)) throw e; }
+                }
+            }
+            return Object.isFrozen(Scene.RenderResolution) && Scene.RenderResolution.Height === 200;
+        })()"#,
+        )?;
+        assert_eq!(
+            game.debug_state()?.console_lines.last().unwrap().message,
+            "true"
+        );
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, Some([320, 200]));
+        assert_eq!(game.controls.size, None);
+        game.set_resolution(800, 600)?;
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, Some([320, 200]));
+        game.execute_console(r#"(() => {
+            const camera = new Camera();
+            if (camera.ScreenResolution.Width !== 800 || Scene.RenderResolution.Width !== 320) return false;
+            camera.RenderToTexture(128, 64);
+            Scene.ResetRenderResolution();
+            return camera.ScreenResolution.Height === 64 && Scene.RenderResolution.Height === 600;
+        })()"#)?;
+        assert_eq!(
+            game.debug_state()?.console_lines.last().unwrap().message,
+            "true"
+        );
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, None);
+        game.execute_console("Scene.SetRenderResolution(1, 4096)")?;
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, Some([1, 4096]));
+        game.switch(
+            &Transition {
+                name: "Test".into(),
+                params: serde_json::Value::Null,
+                switched: true,
+            },
+            &[],
+            &HashMap::new(),
+        )?;
+        game.snapshot()?;
+        assert_eq!(game.controls.render_size, None);
+        game.shutdown()
+    }
+
+    #[test]
     fn stores_os_and_post_controls() -> Result<()> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("engine/tests/ripple.ts");
         let (mut game, _) = GameRuntime::load(&path, &[])?;
@@ -1512,8 +1666,12 @@ return Physics.Gravity[1]===-20&&p.X===50&&p.Y===25&&errors===4&&player.owner===
            Scene.Data.FromLocal.Set("score",11);
            OS.SetWindowTitle("Game");
            OS.CopyText("sample");
-           Shader.SetPostProcess(Shader.LoadSource("Pixelate.wgsl"),[7,0,0,0]);
-           return OS.GetInfo().processors>0 && OS.UnixTime()>0 && Scene.Data.FromLocal("score")===11;
+           Scene.SetRenderResolution(640, 360);
+           Shader.SetPostProcess(`fn postProcess(uv:vec2f, size:vec2f, time:f32, params:vec4f) -> vec3f {
+               return screenSample((floor(uv * size / params.x) + 0.5) * params.x / size);
+           }`, [7,0,0,0]);
+           return Shader.LoadSource("Daylight/Glass.wgsl").includes("fn material_surface") &&
+             OS.GetInfo().processors>0 && OS.UnixTime()>0 && Scene.Data.FromLocal("score")===11;
         })()"#)?;
         game.snapshot()?;
         assert_eq!(game.controls.title.as_deref(), Some("Game"));
@@ -1523,6 +1681,7 @@ return Physics.Gravity[1]===-20&&p.X===50&&p.Y===25&&errors===4&&player.owner===
         assert!(post.source.unwrap().contains("fn postProcess"));
         game.snapshot()?;
         assert!(game.controls.post.is_none());
+        assert_eq!(game.controls.render_size, Some([640, 360]));
         assert_eq!(
             game.debug_state()?.console_lines.last().unwrap().message,
             "true"

@@ -534,6 +534,11 @@
     static Dynamic(name="Dynamic", options={}) {
       return Construct.RigidBody(name,{mode:"Static",...options,contour:true});
     }
+    get Annotations() { return this.Properties; }
+    SampleProgress(progress) {
+      if (!this.Curve) throw TypeError("Expected a curve");
+      return this.Sample(this.Curve.parameterAt(progress,vectorArray(this.Transform.Scale)));
+    }
     Sample(value) {
       if (!this.Curve) throw TypeError("Expected BezierCurve");
       const { Position, Rotation, Scale } = this.Transform;
@@ -568,6 +573,17 @@
       e.IsDecal = true;
       if (material?.endsWith(".ahimage")) e.Texture = material;
       else e.Material = material;
+      return e;
+    }
+    static CircularCurve(name="CircularCurve", radius=2, range) {
+      if (!Number.isFinite(radius)||radius<=0) throw RangeError("Expected a positive radius");
+      const e = Construct.BezierCurve(name,[[0,0,0],[radius,0,0],[0,0,radius],[0,0,0]],range);
+      e.Curve.kind="Circle";
+      return e;
+    }
+    static PolylineCurve(name="PolylineCurve", points, range) {
+      const e = Construct.BezierCurve(name,points,range);
+      e.Curve.kind="Polyline";
       return e;
     }
     static BezierCurve(name = "BezierCurve", points, range) {
@@ -839,6 +855,7 @@
       incoming = JSON.parse(json);
       sceneName = incoming.name;
       Shader.SetPostProcess(null);
+      Scene.ResetRenderResolution();
       physicalMaterials.clear();
       if (incoming.context) playContext = Object.freeze(incoming.context);
     },
@@ -1099,7 +1116,11 @@
       const request = pendingSwitch;
       pendingSwitch = null;
       return {
-        streaming,controls:{...takeCommands(),post:takePost(),locked:cursorLocked,visible:cursorVisible,rumble:rumble.splice(0)},
+        streaming,
+        controls: {
+          ...takeCommands(), post: takePost(), locked: cursorLocked, visible: cursorVisible, rumble: rumble.splice(0),
+          render_size: renderResolution && [renderResolution.Width, renderResolution.Height],
+        },
         items,
         request,
         shaders: Object.fromEntries(
@@ -1206,7 +1227,7 @@
     Transform,
     Shader,
     Material,
-    Audio,Storage,ParticleSystem,OS,
+    Audio,Storage,ParticleSystem,OS,ILoveFunStuff,
     Vector3,
     Vector2,Color,Quaternion,Mathf,
     Random,

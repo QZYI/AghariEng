@@ -20,27 +20,26 @@ fn validate_generated_graphs() -> Result<()> {
         })
         .collect();
     for op in ops {
-        validate_shader(&generate(&Program {
-            ops: vec![op],
-            animated: true,
-            size: 32,
-        }))?;
+        validate_shader(&generate(
+            PRELUDE,
+            &Program {
+                ops: vec![op],
+                animated: true,
+                size: 32,
+            },
+        ))?;
     }
     validate_shader(&format!("{PRELUDE}\n{MIP}"))?;
     Ok(())
 }
 
+#[cfg(test)]
 const PRELUDE: &str = include_str!("../shaders/graph.wgsl");
-const MIP: &str = "
-@group(0) @binding(0) var src:texture_2d<f32>;
-@group(0) @binding(1) var linear:sampler;
-@fragment fn downsample(s:Screen)->@location(0) vec4f {
-    return textureSampleLevel(src,linear,s.uv,0.0);
-}";
-
+#[cfg(test)]
+const MIP: &str = include_str!("../shaders/mip.wgsl");
 // Only generated identifiers and validated finite numeric literals enter WGSL.
-fn generate(program: &Program) -> String {
-    let mut code = String::from(PRELUDE);
+fn generate(prelude: &str, program: &Program) -> String {
+    let mut code = String::from(prelude);
     code.push_str("\n@group(0) @binding(0) var<uniform> time:f32;\n");
     let mut input = 0;
     for op in &program.ops {
@@ -233,8 +232,14 @@ pub(super) struct Animation {
     levels: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 impl Animation {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, program: &Program) -> Result<Self> {
-        let code = generate(program);
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        program: &Program,
+        core: &Core,
+    ) -> Result<Self> {
+        let prelude = core.get("graph");
+        let code = generate(prelude, program);
         validate_shader(&code)?;
         let time = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("graph time"),
@@ -285,7 +290,9 @@ impl Animation {
             )
         };
         let evaluate = make(&eval, &code, "evaluate");
-        let downsample = make(&mip, &format!("{PRELUDE}\n{MIP}"), "downsample");
+        let mip_code = format!("{prelude}\n{}", core.get("mip"));
+        validate_shader(&mip_code)?;
+        let downsample = make(&mip, &mip_code, "downsample");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,

@@ -251,7 +251,7 @@ impl Terrain {
                 let cell = z * n + x;
                 let pixel = ((2 * z + 1) * EDGE / (2 * n)) * EDGE + (2 * x + 1) * EDGE / (2 * n);
                 let special = surfaces.iter().enumerate().find(|(i, m)| {
-                    matches!(m, Surface::Grass | Surface::Water)
+                    matches!(m, Surface::Water)
                         && self.weights.get(*i).is_some_and(|w| w[pixel] >= 128)
                 });
                 let layer = special.map_or(0, |(i, _)| i as u8 + 1);
@@ -307,8 +307,10 @@ impl Terrain {
             };
             for j in bounds(z) {
                 for i in bounds(x) {
-                    let d = ((i as f32 + 0.5) / factor - x).hypot((j as f32 + 0.5) / factor - z)
-                        / brush.radius;
+                    let d = brush.distance(vec2(
+                        (i as f32 + 0.5) / factor - x,
+                        (j as f32 + 0.5) / factor - z,
+                    )) / brush.radius;
                     if d >= 1. {
                         continue;
                     }
@@ -331,7 +333,7 @@ impl Terrain {
         for j in bounds(z) {
             for i in bounds(x) {
                 let k = j * side + i;
-                let d = (i as f32 - x).hypot(j as f32 - z) / brush.radius;
+                let d = brush.distance(vec2(i as f32 - x, j as f32 - z)) / brush.radius;
                 if d >= 1. {
                     continue;
                 }
@@ -518,7 +520,7 @@ impl Terrain {
         let mut prev = None;
         for i in 0..=64 {
             let angle = i as f32 * std::f32::consts::TAU / 64.;
-            let p = pos + vec2(angle.cos(), angle.sin()) * b.radius;
+            let p = pos + b.boundary(angle);
             let local = t.vertex(p.x, p.y);
             let delta = crate::ui::rotate_euler(
                 std::array::from_fn(|i| local[i] * e.transform.scale[i]),
@@ -595,41 +597,116 @@ impl Terrain {
             ui.checkbox(&mut b.viewport, "Viewport");
         });
         ui.separator();
-        let tools = [
-            "Raise",
-            "Lower",
-            "Flatten",
-            "Smooth",
-            "Sharpen",
-            "Scrape",
-            "Terrace",
-            "Slope",
-            "Noise",
-            "Pull",
-            "Push",
-            "Swirl",
-            "Wave",
-            "Dither",
-            "Retopologize",
+        use crate::icons::{BLUE, GOLD, Icon, RED, TEAL, VIOLET};
+        let sculpt = [
+            ("Raise", Icon::Raise, TEAL),
+            ("Lower", Icon::Lower, RED),
+            ("Flatten", Icon::Flat, GOLD),
+            ("Smooth", Icon::Wave, BLUE),
+            ("Sharpen", Icon::Terrain, VIOLET),
+            ("Scrape", Icon::Subtract, GOLD),
+            ("Terrace", Icon::Steps, GOLD),
+            ("Slope", Icon::Curve, TEAL),
+            ("Noise", Icon::Particles, VIOLET),
+            ("Retopologize", Icon::Cube, BLUE),
         ];
+        let deform = [
+            ("Pull", Icon::Raise, TEAL),
+            ("Push", Icon::Lower, RED),
+            ("Swirl", Icon::Rotate, VIOLET),
+            ("Wave", Icon::Wave, BLUE),
+            ("Dither", Icon::Particles, GOLD),
+        ];
+        let paint = [
+            ("Paint", Icon::Material, TEAL),
+            ("Erase", Icon::Subtract, RED),
+        ];
+        let groups = [&sculpt[..], &deform[..], &paint[..]];
+        ui.horizontal_wrapped(|ui| {
+            for (i, name) in ["Sculpt", "Deform", "Paint"].into_iter().enumerate() {
+                if ui.selectable_value(&mut b.category, i, name).changed() {
+                    b.kind = groups[i][0].0;
+                }
+            }
+        });
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(4., 4.);
-            let cols = if ui.available_width() >= 290. { 3 } else { 2 };
-            for row in tools.chunks(cols).chain([&["Paint", "Erase"][..]]) {
-                let w = (ui.available_width() + 4.) / row.len() as f32 - 4.;
+            let width = (ui.available_width() - 4.) * 0.5;
+            for row in groups[b.category].chunks(2) {
                 ui.horizontal(|ui| {
-                    for &tool in row {
-                        if ui
-                            .add_sized([w, 25.], egui::Button::selectable(b.kind == tool, tool))
-                            .clicked()
-                        {
-                            b.kind = tool;
+                    for &(name, icon, color) in row {
+                        let (r, response) =
+                            ui.allocate_exact_size(vec2(width, 30.), egui::Sense::click());
+                        if response.clicked() {
+                            b.kind = name;
                         }
+                        let p = ui.painter_at(r);
+                        let active = b.kind == name;
+                        p.rect_filled(
+                            r,
+                            5.,
+                            color.gamma_multiply(if active {
+                                0.25
+                            } else if response.hovered() {
+                                0.16
+                            } else {
+                                0.06
+                            }),
+                        );
+                        if active {
+                            p.rect_stroke(r, 5., (1., color), egui::StrokeKind::Inside);
+                        }
+                        crate::icons::paint(
+                            ui,
+                            egui::Rect::from_center_size(
+                                r.left_center() + vec2(14., 0.),
+                                egui::Vec2::splat(21.),
+                            ),
+                            icon,
+                            color,
+                        );
+                        p.text(
+                            r.left_center() + vec2(28., 0.),
+                            egui::Align2::LEFT_CENTER,
+                            name,
+                            egui::FontId::proportional(12.),
+                            if active { color } else { crate::icons::TEXT },
+                        );
                     }
                 });
             }
         });
         ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong("Footprint");
+            for (i, name) in ["Circle", "Square", "Diamond", "Oval"]
+                .into_iter()
+                .enumerate()
+            {
+                let (r, response) =
+                    ui.allocate_exact_size(egui::Vec2::splat(28.), egui::Sense::click());
+                if response.on_hover_text(name).clicked() {
+                    b.shape = i;
+                }
+                let shape = Brush {
+                    shape: i,
+                    radius: 9.,
+                    ..Default::default()
+                };
+                if b.shape == i {
+                    ui.painter().rect_filled(r, 5., TEAL.gamma_multiply(0.2));
+                }
+                ui.painter().add(egui::Shape::closed_line(
+                    (0..32)
+                        .map(|k| {
+                            r.center() + shape.boundary(k as f32 * std::f32::consts::TAU / 32.)
+                        })
+                        .collect(),
+                    (1.6, if b.shape == i { TEAL } else { C::LIGHT_GRAY }),
+                ));
+            }
+        });
+        ui.spacing_mut().slider_width = (ui.available_width() - 134.).clamp(72., 220.);
         let n = self.resolution;
         let side = n + 1;
         ui.add(egui::Slider::new(&mut b.radius, 1.0..=n as f32 * 0.5).text("Radius"));
@@ -718,6 +795,7 @@ impl Terrain {
                         .clicked()
                     {
                         b.slot = i as u8 + 1;
+                        b.category = 2;
                         b.kind = "Paint";
                     }
                     if self.mixer.contains_key(&i) && ui.small_button("Reset").clicked() {
@@ -826,8 +904,12 @@ impl Terrain {
                 .or_else(|| response.interact_pointer_pos())
                 .filter(|p| rect.contains(*p))
             {
-                ui.painter()
-                    .circle_stroke(p, unit * b.radius, (1.5, C::WHITE));
+                ui.painter_at(rect).add(egui::Shape::closed_line(
+                    (0..64)
+                        .map(|i| p + b.boundary(i as f32 * std::f32::consts::TAU / 64.) * unit)
+                        .collect(),
+                    (1.5, crate::icons::TEAL),
+                ));
                 if response.dragged() || response.clicked() {
                     let pos = (p - rect.min) / unit;
                     self.dab(
@@ -847,6 +929,8 @@ impl Terrain {
 }
 #[derive(Clone)]
 struct Brush {
+    shape: usize,
+    category: usize,
     noise: Noise,
     viewport: bool,
     kind: &'static str,
@@ -857,9 +941,26 @@ struct Brush {
     step: f32,
     slot: u8,
 }
+impl Brush {
+    fn distance(&self, delta: egui::Vec2) -> f32 {
+        let d = delta.abs();
+        match self.shape {
+            1 => d.max_elem(),
+            2 => d.x + d.y,
+            3 => d.x.hypot(d.y * 2.),
+            _ => d.length(),
+        }
+    }
+    fn boundary(&self, angle: f32) -> egui::Vec2 {
+        let d = egui::Vec2::angled(angle);
+        d * (self.radius / self.distance(d))
+    }
+}
 impl Default for Brush {
     fn default() -> Self {
         Self {
+            shape: 0,
+            category: 0,
             noise: Noise::default(),
             viewport: true,
             kind: "Raise",
@@ -877,7 +978,7 @@ struct CachedTerrain {
     terrain: Terrain,
     surfaces: Vec<Surface>,
     meshes: Layers,
-    masks: Vec<(usize, Arc<Vec<u8>>)>,
+    masks: Vec<crate::renderer::overlay::Layer>,
     base: Option<usize>,
 }
 #[derive(Default)]
@@ -933,9 +1034,7 @@ impl Cache {
             {
                 t.validate()?;
                 let previous = self.0.get(&e.id);
-                let special = surfaces
-                    .iter()
-                    .any(|m| matches!(m, Surface::Grass | Surface::Water));
+                let special = surfaces.iter().any(|m| matches!(m, Surface::Water));
                 let meshes = previous
                     .filter(|c| {
                         let old = &c.terrain;
@@ -952,14 +1051,25 @@ impl Cache {
                     .into_iter()
                     .enumerate()
                     .filter(|(i, map)| {
-                        if matches!(surfaces[*i], Surface::Grass | Surface::Water) {
+                        if matches!(surfaces[*i], Surface::Water) {
                             return false;
                         }
-                        if map.iter().all(|w| *w == 255) {
+                        if map.iter().all(|w| *w == 255)
+                            && (surfaces[*i] != Surface::Grass
+                                || t.weights[*i].iter().all(|w| *w == 255))
+                        {
                             base = Some(*i);
                             return false;
                         }
                         map.iter().any(|w| *w != 0)
+                    })
+                    .map(|(i, map)| {
+                        crate::renderer::overlay::Layer::paint(
+                            i as u8,
+                            map,
+                            t.size,
+                            (surfaces[i] == Surface::Grass).then(|| Arc::new(t.weights[i].clone())),
+                        )
                     })
                     .collect();
                 self.0.insert(
@@ -1020,22 +1130,18 @@ impl Cache {
                     transform: e.transform,
                 });
             }
-            for (i, map) in &cache.masks {
+            for layer in &cache.masks {
                 if !cache.meshes.iter().any(|(l, _)| *l == 0) {
                     continue;
                 }
                 items.push(EngineRenderItem {
-                    layer: Some(crate::renderer::overlay::Layer::paint(
-                        *i as u8,
-                        map.clone(),
-                        t.size,
-                    )),
+                    layer: Some(layer.clone()),
                     decal: false,
                     id: e.id,
                     mesh_kind: format!("runtime:terrain:{}:0", e.id),
                     mesh_data: None,
                     appearance: Appearance {
-                        material: Some(material(*i)),
+                        material: Some(material(layer.slot as usize)),
                         tint: [1.; 3],
                         ..Default::default()
                     },
@@ -1124,7 +1230,9 @@ mod tests {
         assert_eq!(loaded.mixer, t.mixer);
         assert!(t.drop_center("b.mat"));
         assert!(t.mixer.is_empty());
-        assert_eq!(t.meshes(&[Surface::Standard, Surface::Grass]).len(), 2);
+        // Grass uses the continuous paint mask on the base mesh. Only water splits geometry.
+        assert_eq!(t.meshes(&[Surface::Standard, Surface::Grass]).len(), 1);
+        assert_eq!(t.meshes(&[Surface::Standard, Surface::Water]).len(), 2);
         t.validate()
     }
     #[test]
@@ -1153,6 +1261,21 @@ mod tests {
             t.hit([17., 5., 0.], [0., -1., 0.], Default::default())
                 .is_none()
         );
+    }
+    #[test]
+    fn brush_footprint_matches_the_preview() {
+        for shape in 0..4 {
+            let brush = Brush {
+                shape,
+                ..Default::default()
+            };
+            for k in 0..30 {
+                assert!((brush.distance(brush.boundary(k as f32)) - brush.radius).abs() < 0.0001);
+            }
+            let mut t = Terrain::default();
+            t.dab(&brush, 10., 10., 1.);
+            assert_eq!(t.heights[14 * SIDE + 14] > 0., shape < 2);
+        }
     }
     #[test]
     fn terrain_brush_and_layers() {

@@ -139,6 +139,8 @@ fn main() -> Result<()> {
     let mut stop_after_error = false;
     let mut next_animation = Instant::now();
     let timer = Instant::now();
+    let mut saved_window = None;
+    let mut last_input = Instant::now();
     let mut previous_frame = Instant::now();
     let mut profiler = ProfilerSnapshot::default();
     let mut running = true;
@@ -153,6 +155,7 @@ fn main() -> Result<()> {
         let frame_started = Instant::now();
         let mut inputs = Vec::new();
         for event in events.poll_iter() {
+            last_input = Instant::now();
             match &event {
                 Event::GamepadAdded { which, .. } => match pads.open(*which) {
                     Ok(pad) => {
@@ -364,6 +367,7 @@ fn main() -> Result<()> {
             });
         }
         renderer.set_camera(editor_ui.camera());
+        let [view_width, view_height] = renderer.viewport(&ui_frame).size();
         let mut operation = None;
         if std::mem::take(&mut stop_after_error) {
             ui_frame.commands.insert(0, UiCommand::StopPlay);
@@ -595,12 +599,10 @@ fn main() -> Result<()> {
                         &script_path,
                         &entities,
                         &mesh_library,
-                        [
-                            (ui_frame.viewport_rect.width() * pixels_per_point) as u32,
-                            (ui_frame.viewport_rect.height() * pixels_per_point) as u32,
-                        ],
+                        [view_width, view_height],
                         &editor_ui.scene,
                         &editor_ui.preferences.current(),
+                        window_info(&window),
                     ) {
                         Ok(state) => state,
                         Err(error) => {
@@ -631,6 +633,13 @@ fn main() -> Result<()> {
                 UiCommand::StopPlay if mode == EngineMode::Playing => {
                     if let Some(mut runtime) = game.take() {
                         window.set_title("Aghari Engine")?;
+                        if let Some(((w, h), full, maximized)) = saved_window.take() {
+                            window.set_fullscreen(full)?;
+                            window.set_size(w, h)?;
+                            if maximized {
+                                window.maximize();
+                            }
+                        }
                         let runtime_scene = runtime.shutdown().and_then(|()| runtime.snapshot());
                         last_console = runtime.debug_state()?.console_lines;
                         let mut saved_editor_scene = editor_snapshot
@@ -711,6 +720,7 @@ fn main() -> Result<()> {
                                 entities[index].appearance.material = Some(name.clone());
                             }
                             renderer.install_material(&name, prepared);
+                            asset_catalog.folders = asset_manager.folders()?;
                             asset_catalog.materials.insert(name.clone(), mat);
                             format!("Saved {name}")
                         }
@@ -722,9 +732,51 @@ fn main() -> Result<()> {
                         }
                     };
                 }
+                UiCommand::ExportCore(key) if mode == EngineMode::Editor => {
+                    asset_status = match renderer::core::export(&asset_manager, &key) {
+                        Ok(path) => {
+                            asset_catalog = asset_manager.catalog()?;
+                            format!("Edit {path} and restart to apply")
+                        }
+                        Err(e) => format!("Override not created: {e}"),
+                    };
+                }
+                UiCommand::StaticSky(value) if mode == EngineMode::Editor => {
+                    let result = (|| -> Result<()> {
+                        let path = asset_manager.resolve("Core/static-sky.flag")?;
+                        if value {
+                            asset_manager.create_folder("Core")?;
+                            std::fs::write(path, "static")?;
+                        } else if path.try_exists()? {
+                            std::fs::remove_file(path)?;
+                        }
+                        renderer.static_sky = value;
+                        asset_catalog.folders = asset_manager.folders()?;
+                        Ok(())
+                    })();
+                    asset_status = match result {
+                        Ok(()) => if value { "Static sky" } else { "Scene clouds" }.into(),
+                        Err(e) => format!("Sky settings: {e}"),
+                    };
+                }
+                UiCommand::RemoveEmptyFolder(path) if mode == EngineMode::Editor => {
+                    if asset_catalog.folders.contains(&path) {
+                        asset_status = match std::fs::remove_dir(asset_manager.resolve(&path)?) {
+                            Ok(()) => {
+                                asset_catalog.folders.retain(|p| p != &path);
+                                editor_ui.asset_folder.clear();
+                                format!("Removed {path}")
+                            }
+                            Err(err) => format!("Cannot remove {path}: {err}"),
+                        };
+                    }
+                }
                 UiCommand::CreateAssetFolder(folder) if mode == EngineMode::Editor => {
                     asset_status = match asset_manager.create_folder(&folder) {
-                        Ok(()) => format!("Created assets/{folder}"),
+                        Ok(()) => {
+                            asset_catalog.folders = asset_manager.folders()?;
+                            format!("Created assets/{folder}")
+                        }
                         Err(error) => format!("Folder creation failed: {error:#}"),
                     };
                 }
@@ -918,10 +970,8 @@ fn main() -> Result<()> {
         if mode == EngineMode::Playing
             && let Some(runtime) = game.as_mut()
         {
-            runtime.set_resolution(
-                (ui_frame.viewport_rect.width() * pixels_per_point) as u32,
-                (ui_frame.viewport_rect.height() * pixels_per_point) as u32,
-            )?;
+            runtime.set_resolution(view_width, view_height)?;
+            runtime.window_info(window_info(&window));
             runtime.input(&inputs)?;
             runtime.update_scripts(delta_seconds)?;
         }
@@ -954,6 +1004,25 @@ fn main() -> Result<()> {
             mouse_state = requested;
         }
         if let Some(g) = game.as_mut() {
+            if g.controls.fullscreen.is_some() || g.controls.size.is_some() {
+                saved_window.get_or_insert_with(|| {
+                    (
+                        window.size(),
+                        !matches!(window.fullscreen_state(), sdl3::video::FullscreenType::Off),
+                        window.is_maximized(),
+                    )
+                });
+            }
+            if let Some(value) = g.controls.fullscreen.take()
+                && let Err(e) = window.set_fullscreen(value)
+            {
+                g.failure(&format!("Fullscreen: {e}"))?;
+            }
+            if let Some([w, h]) = g.controls.size.take()
+                && let Err(e) = window.set_size(w, h)
+            {
+                g.failure(&format!("Window size: {e}"))?;
+            }
             if let Some(title) = g.controls.title.take()
                 && let Err(e) = window.set_title(&title)
             {
@@ -1001,6 +1070,9 @@ fn main() -> Result<()> {
             mixer = audio::Mixer::default();
         }
         let mut lighting = editor_ui.assets.lighting;
+        renderer.render_size = game
+            .as_ref()
+            .and_then(|runtime| runtime.controls.render_size);
         if let Some(runtime) = game.as_mut() {
             if let Some(change) = runtime.controls.post.take()
                 && let Err(error) = renderer.set_post_process(change.source, change.params)
@@ -1152,6 +1224,17 @@ fn main() -> Result<()> {
             if agent.quit {
                 running = false;
             }
+        } else if game.is_none() {
+            let hz = if !window.has_input_focus() {
+                12.
+            } else if last_input.elapsed() > Duration::from_secs(2) && !editor_ui.timeline.playing {
+                30.
+            } else {
+                60.
+            };
+            std::thread::sleep(
+                Duration::from_secs_f64(1. / hz).saturating_sub(frame_started.elapsed()),
+            );
         }
     }
 
@@ -1160,6 +1243,19 @@ fn main() -> Result<()> {
     }
     editor_ui.save_layout()?;
     Ok(())
+}
+
+fn window_info(window: &sdl3::video::Window) -> script::WindowInfo {
+    let (width, height) = window.size();
+    script::WindowInfo {
+        width,
+        height,
+        pixel_density: window.pixel_density(),
+        focused: window.has_input_focus(),
+        minimized: window.is_minimized(),
+        maximized: window.is_maximized(),
+        fullscreen: !matches!(window.fullscreen_state(), sdl3::video::FullscreenType::Off),
+    }
 }
 
 fn preserve_script_properties(editor_scene: &mut [SceneEntity], runtime_scene: &[SceneEntity]) {

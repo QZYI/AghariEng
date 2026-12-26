@@ -1,0 +1,45 @@
+{
+  "size": 256,
+  "output": 2,
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "Perlin",
+      "scale": 8,
+      "position": [
+        20,
+        30
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "Ramp",
+      "inputs": [
+        1,
+        null,
+        null
+      ],
+      "position": [
+        300,
+        30
+      ],
+      "color": [
+        0.74,
+        0.9,
+        0.95,
+        1
+      ],
+      "end": [
+        0.94,
+        1,
+        1,
+        1
+      ]
+    }
+  ]
+}

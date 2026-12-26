@@ -50,6 +50,15 @@ pub enum Icon {
     Capsule,
     Cylinder,
     Billboard,
+    Raise,
+    Lower,
+    Flat,
+    Wave,
+    Steps,
+    Union,
+    Subtract,
+    Intersect,
+    Separate,
 }
 pub fn button(ui: &mut Ui, kind: Icon, hint: &str, on: bool, color: C) -> bool {
     let (r, response) = ui.allocate_exact_size(Vec2::splat(27.), egui::Sense::click());

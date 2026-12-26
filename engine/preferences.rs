@@ -215,6 +215,23 @@ impl Preferences {
             icons::mark(ui, Icon::Folder, GOLD);
             ui.strong(if scene.is_empty() { "Untitled" } else { scene });
         });
+        ui.menu_button("Project shaders", |ui| {
+            ui.weak("Sky for every scene");
+            if ui.button("Static sky · disable clouds").clicked() {
+                commands.push(UiCommand::StaticSky(true));
+            }
+            if ui.button("Use scene clouds").clicked() {
+                commands.push(UiCommand::StaticSky(false));
+            }
+            ui.separator();
+            ui.label("Create override in assets/Core");
+            ui.weak("Edit WGSL and restart to apply");
+            for &(key, _) in crate::renderer::core::PARTS {
+                if ui.button(key).clicked() {
+                    commands.push(UiCommand::ExportCore(key.into()));
+                }
+            }
+        });
         ui.add(egui::TextEdit::singleline(input).hint_text("Scene name"));
         ui.horizontal(|ui| {
             if ui

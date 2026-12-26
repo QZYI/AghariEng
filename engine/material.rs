@@ -72,6 +72,8 @@ pub struct Material {
     pub emissive: [f32; 3],
     pub intensity: f32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uniforms: Vec<[f32; 4]>,
     pub tiling: f32,
     pub motion: f32,
@@ -92,6 +94,7 @@ impl Default for Material {
             opacity: 1.,
             emissive: [1.; 3],
             intensity: 0.,
+            names: Vec::new(),
             uniforms: Vec::new(),
             tiling: 1.,
             motion: 1.,
@@ -102,6 +105,9 @@ impl Default for Material {
 
 #[derive(Clone, Default, Serialize)]
 pub struct Catalog {
+    pub folders: Vec<String>,
+    #[serde(skip)]
+    pub declarations: BTreeMap<String, Vec<(String, [f32; 4])>>,
     pub animations: Vec<String>,
     pub prefabs: Vec<String>,
     pub meshes: Vec<String>,
@@ -112,7 +118,68 @@ pub struct Catalog {
     pub materials: BTreeMap<String, Material>,
 }
 
+#[test]
+fn shader_fields_preserve_named_edits() -> Result<()> {
+    let mut m = Material::default();
+    m.bind_fields(&declarations(
+        "// @property Tint 1 0 0 1\n// @property Gain 0.2",
+    )?);
+    m.uniforms[1][0] = 0.7;
+    m.bind_fields(&declarations("// @property Gain 1\n// @property Bias 0.1")?);
+    assert_eq!(m.uniforms, [[0.7, 0., 0., 0.], [0.1, 0., 0., 0.]]);
+    assert!(declarations("// @property x 0\n// @property x 1").is_err());
+    assert!(declarations("// @property x NaN").is_err());
+    Ok(())
+}
+pub fn declarations(source: &str) -> Result<Vec<(String, [f32; 4])>> {
+    let mut fields = Vec::new();
+    for line in source
+        .lines()
+        .filter_map(|s| s.trim().strip_prefix("// @property "))
+    {
+        let mut words = line.split_whitespace();
+        let name = words.next().unwrap_or_default();
+        let numbers = words
+            .map(str::parse::<f32>)
+            .collect::<Result<Vec<_>, _>>()?;
+        anyhow::ensure!(
+            !name.is_empty()
+                && fields.len() < 16
+                && !fields.iter().any(|(n, _): &(String, _)| n == name)
+                && (1..=4).contains(&numbers.len())
+                && numbers.iter().all(|n| n.is_finite()),
+            "Invalid WGSL property: {line}"
+        );
+        let mut slot = [0.; 4];
+        slot[..numbers.len()].copy_from_slice(&numbers);
+        fields.push((name.into(), slot));
+    }
+    Ok(fields)
+}
+
 impl Material {
+    pub fn bind_fields(&mut self, fields: &[(String, [f32; 4])]) {
+        if fields.is_empty() {
+            return;
+        }
+        self.uniforms = fields
+            .iter()
+            .enumerate()
+            .map(|(i, (key, default))| {
+                let index = if self.names.is_empty() {
+                    Some(i)
+                } else {
+                    self.names.iter().position(|name| name == key)
+                };
+                index
+                    .and_then(|i| self.uniforms.get(i))
+                    .copied()
+                    .unwrap_or(*default)
+            })
+            .collect();
+        self.names = fields.iter().map(|(name, _)| name.clone()).collect();
+    }
+
     pub fn scope(&self, name: &str) -> Result<()> {
         if !name.starts_with("scene/")
             && name != "scene"
@@ -156,6 +223,12 @@ impl Material {
             || !(0.0..=1.).contains(&self.opacity)
             || !(0.0..=10000.).contains(&self.intensity)
             || !self.emissive.iter().all(|v| (0.0..=1.).contains(v))
+            || self.names.len() > 16
+            || self
+                .names
+                .iter()
+                .enumerate()
+                .any(|(i, n)| n.trim().is_empty() || self.names[..i].contains(n))
             || self.uniforms.len() > 16
             || self.uniforms.iter().flatten().any(|v| !v.is_finite())
         {

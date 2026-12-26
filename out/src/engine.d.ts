@@ -195,6 +195,7 @@ interface EventSourceAPI {
 }
 interface QueryOptions {
   layer?: number;
+  annotations?: Record<string, ConstructProperty>;
   properties?: Record<string, ConstructProperty>;
   component?: ComponentType;
   group?: Construct | string | number | boolean;
@@ -213,6 +214,8 @@ interface CastOptions {
 interface Searches {
   FindById(id: number): Construct | null;
   FindByName(name: string): Construct | null;
+  FindByAnnotation(name: string,value?: ConstructProperty): Construct | null;
+  FindAllByAnnotation(name: string,value?: ConstructProperty): Construct[];
   FindByProperty(name: string, value?: ConstructProperty): Construct | null;
   FindAllByProperty(name: string, value?: ConstructProperty): Construct[];
   FindFirst(predicate: (entity: Construct) => boolean): Construct | null;
@@ -334,8 +337,10 @@ declare class Transform {
 type CurvePoint = [number, number, number];
 type CurvePoints = [CurvePoint, CurvePoint, CurvePoint, CurvePoint];
 interface BezierCurveData {
+  readonly kind: "Bezier" | "Circle" | "Polyline";
   points: CurvePoints;
   range: [number, number];
+  SampleProgress(progress: number): Vector3;
   Sample(value: number): Vector3;
 }
 
@@ -467,6 +472,7 @@ declare class Construct {
     transforms?: Transform[],
   ): MeshConstruct & { Instances: Transform[] };
   Instances: Transform[] | null;
+  readonly Annotations: Record<string, ConstructProperty>;
   Properties: Record<string, ConstructProperty>;
   readonly IsFolder: boolean;
   AudioSource: import("@engine/audio").Source | null;
@@ -524,13 +530,16 @@ declare class Construct {
     height?: number,
   ): Construct & { Canvas: import("@engine/ui").CanvasData };
   static Decal(name?: string, material?: string | null): MeshConstruct;
+  static CircularCurve(name?:string,radius?:number,range?:[number,number]): ReturnType<typeof Construct.BezierCurve>;
+  static PolylineCurve(name?:string,points?:[Vec3,Vec3,Vec3,Vec3],range?:[number,number]): ReturnType<typeof Construct.BezierCurve>;
   static BezierCurve(
     name?: string,
     points?: [Vec3, Vec3, Vec3, Vec3],
     range?: [number, number],
   ): Construct & {
     readonly Curve: BezierCurveData;
-    Sample(value: number): Vector3;
+    SampleProgress(progress: number): Vector3;
+  Sample(value: number): Vector3;
   };
   constructor(Name: string);
   readonly Id: number;
@@ -637,11 +646,23 @@ interface SceneStore {
   Set(key: string, value: unknown): void;
   Remove(key: string): void;
 }
+declare module "@engine/ILoveFunStuff" {
+  export function Spirograph(turns:number,lobes?:number,depth?:number):Vector3;
+  export function Confetti(seconds:number,count?:number,seed?:number):Vector3[];
+  export function Scramble(text:string,progress:number,frame?:number):string;
+}
+declare const ILoveFunStuff: typeof import("@engine/ILoveFunStuff");
 declare module "@engine/os" {
+  export function SetWindowSize(width:number,height:number):void;
+  export function SetFullscreen(enabled:boolean):void;
+  export function MonotonicTime():number;
+  export function GetWindowInfo():{width:number;height:number;pixelDensity:number;focused:boolean;fullscreen:boolean;minimized:boolean;maximized:boolean};
+  export function DateTime(seconds?:number,utc?:boolean):{year:number;month:number;day:number;weekday:number;hour:number;minute:number;second:number;offsetMinutes:number};
   export function GetInfo(): {
     platform: string;
     architecture: string;
     processors: number;
+    family:string; pointerBits:number; debug:boolean; engineVersion:string;
   };
   export function UnixTime(): number;
   export function SetWindowTitle(title: string): void;
@@ -664,6 +685,12 @@ declare const Scene: Searches &
     ): () => void;
     readonly Entities: readonly Construct[];
     UsedCamera: Camera | null;
+    /** Main 3D render target in pixels. Screen coordinates still use Camera.ScreenResolution. */
+    readonly RenderResolution: Readonly<{ Width: number; Height: number }>;
+    /** Fix the 3D resolution until reset, scene switch or Stop. Each dimension must be an integer from 1 to 4096. */
+    SetRenderResolution(width: number, height: number): void;
+    /** Follow the physical viewport size again. */
+    ResetRenderResolution(): void;
     AssetStreaming: boolean;
     TimeScale: number;
     Paused: boolean;
@@ -746,6 +773,9 @@ declare module "@engine/material" {
     tiling?: number;
     displacement?: number;
   }
+  export function Load(path:string):string;
+  export function GetVector(key:string,slot:string|number):[number,number,number,number];
+  export function GetFloat(key:string,slot:string|number):number;
   export function Create(options?: MaterialOptions): string;
   export function SetFloat(
     key: string,
@@ -1411,22 +1441,17 @@ declare module "@engine/ui" {
   export type Cursor = "Pointer" | "Text" | "Grab" | "Crosshair" | "Default";
   export const Cursor: EnumValues<Cursor>;
   export const Kind: {
-    readonly Ring: "Ring";
     readonly Divider: "Divider";
-    readonly Star: "Star";
-    readonly BoxShape: "BoxShape";
     readonly VectorShape: "VectorShape";
     readonly AspectConstraint: "AspectConstraint";
     readonly SizeConstraint: "SizeConstraint";
     readonly VectorMask: "VectorMask";
-    readonly EllipseMask: "EllipseMask";
     readonly BooleanGroup: "BooleanGroup";
     readonly ImageMask: "ImageMask";
     readonly TextSpace: "TextSpace";
     readonly Button: "Button";
     readonly UILayout: "UILayout";
     readonly ScrollableShape: "ScrollableShape";
-    readonly Ellipse: "Ellipse";
     readonly Progress: "Progress";
     readonly TextInput: "TextInput";
     readonly Slider: "Slider";
@@ -1434,50 +1459,38 @@ declare module "@engine/ui" {
     readonly Checkbox: "Checkbox";
     readonly Dropdown: "Dropdown";
     readonly HorizontalScroll: "HorizontalScroll";
-    readonly Image: "Image";
   };
   export type Kind =
-    | "Star"
-    | "Ring"
     | "Divider"
-    | "BoxShape"
     | "VectorShape"
     | "AspectConstraint"
     | "SizeConstraint"
     | "VectorMask"
-    | "EllipseMask"
     | "BooleanGroup"
     | "ImageMask"
     | "TextSpace"
     | "Button"
     | "UILayout"
     | "ScrollableShape"
-    | "Ellipse"
     | "Progress"
     | "TextInput"
     | "Slider"
     | "Toggle"
     | "Checkbox"
     | "Dropdown"
-    | "HorizontalScroll"
-    | "Image";
+    | "HorizontalScroll";
   export namespace Kind {
-    type Ring = "Ring";
     type Divider = "Divider";
-    type Star = "Star";
-    type BoxShape = "BoxShape";
     type VectorShape = "VectorShape";
     type AspectConstraint = "AspectConstraint";
     type SizeConstraint = "SizeConstraint";
     type VectorMask = "VectorMask";
-    type EllipseMask = "EllipseMask";
     type BooleanGroup = "BooleanGroup";
     type ImageMask = "ImageMask";
     type TextSpace = "TextSpace";
     type Button = "Button";
     type UILayout = "UILayout";
     type ScrollableShape = "ScrollableShape";
-    type Ellipse = "Ellipse";
     type Progress = "Progress";
     type TextInput = "TextInput";
     type Slider = "Slider";
@@ -1485,7 +1498,6 @@ declare module "@engine/ui" {
     type Checkbox = "Checkbox";
     type Dropdown = "Dropdown";
     type HorizontalScroll = "HorizontalScroll";
-    type Image = "Image";
   }
   export const Font: {
     readonly Inter: "Inter";
@@ -1626,6 +1638,7 @@ declare module "@engine/ui" {
     strokeWidth?: number;
     strokeAlign?: StrokeAlign;
     miterLimit?: number;
+    preset?: "Rectangle" | "Oval" | "Star" | "Ring";
     points?: [number, number][];
     handles?: [[number, number], [number, number]][];
     contours?: [number, number][][];
@@ -1636,6 +1649,7 @@ declare module "@engine/ui" {
     visible?: boolean;
     locked?: boolean;
     disabled?: boolean;
+    hitTest?: boolean;
     clip?: boolean;
     zIndex?: number;
     tabIndex?: number;

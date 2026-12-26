@@ -1,0 +1,45 @@
+{
+  "size": 256,
+  "output": 2,
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "RidgedNoise",
+      "scale": 7,
+      "position": [
+        20,
+        30
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "Ramp",
+      "inputs": [
+        1,
+        null,
+        null
+      ],
+      "position": [
+        300,
+        30
+      ],
+      "color": [
+        0.19,
+        0.21,
+        0.23,
+        1
+      ],
+      "end": [
+        0.67,
+        0.66,
+        0.63,
+        1
+      ]
+    }
+  ]
+}

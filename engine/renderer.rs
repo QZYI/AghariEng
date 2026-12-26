@@ -1,5 +1,7 @@
 mod animation;
 mod capture;
+pub(crate) mod core;
+use self::core::Core;
 mod grass;
 pub mod overlay;
 mod particles;
@@ -22,7 +24,7 @@ use std::{
 use wgpu::util::DeviceExt;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
-const SHADER: &str = include_str!("shaders/mesh.wgsl");
+
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3,3=>Float32x2,4=>Float32x3,5=>Float32x2];
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -144,6 +146,8 @@ struct Feed {
     uniforms: wgpu::Buffer,
 }
 pub struct Renderer {
+    pub static_sky: bool,
+    pub render_size: Option<[u32; 2]>,
     feeds: HashMap<String, Feed>,
     particles: particles::Particles,
     _instance: wgpu::Instance,
@@ -166,7 +170,7 @@ pub struct Renderer {
     pub mesh_draws: usize,
     meshes: HashMap<String, GpuMesh>,
     overlays: overlay::Cache,
-    meadows: HashMap<(u32, String), grass::Meadow>,
+    meadows: HashMap<(u32, String, Option<u8>), grass::Meadow>,
     pending_texture_frees: HashSet<egui::TextureId>,
 }
 
@@ -203,7 +207,7 @@ impl Renderer {
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .context("Vulkan adapter does not support this SDL window surface")?;
-        config.present_mode = wgpu::PresentMode::AutoNoVsync;
+        config.present_mode = wgpu::PresentMode::AutoVsync;
         if surface
             .get_capabilities(&adapter)
             .usages
@@ -269,9 +273,17 @@ impl Renderer {
             &frame_uniforms,
             &instance_buffer,
         );
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let passes = passes::Passes::new(&device, &queue, &bind_group_layout, config.format)?;
-        let particles =
-            particles::Particles::new(&device, &bind_group_layout, &passes.material_layout);
+        let particles = particles::Particles::new(
+            &device,
+            &bind_group_layout,
+            &passes.material_layout,
+            &passes.core,
+        )?;
+        if let Some(err) = scope.pop().await {
+            bail!("Core shader pipeline error: {err}");
+        }
         let targets = passes.targets(&device, &frame_uniforms, config.width, config.height);
         let target_size = [config.width, config.height];
         let ui_renderer = egui_wgpu::Renderer::new(
@@ -281,9 +293,13 @@ impl Renderer {
         );
 
         Ok(Self {
+            render_size: None,
             feeds: Default::default(),
             particles,
             _instance: instance,
+            static_sky: crate::assets::AssetManager::project("")?
+                .resolve("Core/static-sky.flag")?
+                .try_exists()?,
             surface,
             device,
             queue,
@@ -440,6 +456,15 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn viewport(&self, ui: &UiFrame) -> RenderViewport {
+        RenderViewport::new(
+            ui.viewport_rect,
+            ui.pixels_per_point,
+            self.config.width,
+            self.config.height,
+        )
+    }
+
     pub fn render(
         &mut self,
         items: &[EngineRenderItem],
@@ -450,44 +475,34 @@ impl Renderer {
         capture: Option<&(String, bool)>,
     ) -> Result<bool> {
         self.mesh_draws = 0;
-        let viewport = RenderViewport::new(
-            ui.viewport_rect,
-            ui.pixels_per_point,
-            self.config.width,
-            self.config.height,
-        );
-        let size = [viewport.width, viewport.height];
+        let viewport = self.viewport(&ui);
+        let size @ [width, height] = self.render_size.unwrap_or(viewport.size());
         if self.target_size != size {
-            self.targets = self.passes.targets(
-                &self.device,
-                &self.frame_uniforms,
-                viewport.width,
-                viewport.height,
-            );
+            self.targets = self
+                .passes
+                .targets(&self.device, &self.frame_uniforms, width, height);
             self.target_size = size;
             self.meadows.clear();
         }
         if lighting.aa == crate::material::AntiAliasing::Msaa {
             if self.targets.multi.is_none() {
-                self.targets.multi = Some(self.passes.multi(
-                    &self.device,
-                    viewport.width,
-                    viewport.height,
-                ));
+                self.targets.multi = Some(self.passes.multi(&self.device, width, height));
             }
         } else {
             self.targets.multi = None;
         }
         let mut uniforms = frame_uniforms(
             self.camera,
-            &viewport,
+            viewport.uniform(size, self.start.elapsed().as_secs_f32()),
             ui.viewport_debug.show_normals,
             ui.selected_entity_id.is_some(),
             lighting,
-            self.start.elapsed().as_secs_f32(),
             self.config.format.is_srgb(),
         );
-        self.prepare_post_process(&mut uniforms);
+        self.prepare_post_process(&mut uniforms, size != viewport.size());
+        if self.static_sky {
+            uniforms.sky[3] = 0.;
+        }
         if ui.stage {
             uniforms.sky[3] = -1.;
         }
@@ -626,7 +641,11 @@ impl Renderer {
                 && lighting.grass_height > 0.
             {
                 for (offset, item) in ordered_items[start..end].iter().enumerate() {
-                    let key = (item.id, item.mesh_kind.clone());
+                    let key = (
+                        item.id,
+                        item.mesh_kind.clone(),
+                        item.layer.as_ref().map(|l| l.slot),
+                    );
                     let field = grass::Field::new(
                         mesh,
                         item.transform,
@@ -649,6 +668,10 @@ impl Renderer {
                             ),
                         );
                     }
+                    self.meadows
+                        .get_mut(&key)
+                        .unwrap()
+                        .paint(&self.queue, item.layer.as_ref());
                     grass_draws.push((key, (start + offset) as u32, material));
                 }
             }
@@ -730,18 +753,21 @@ impl Renderer {
                 let [width, height] = feed.size;
                 let mut u = frame_uniforms(
                     feed.camera,
-                    &RenderViewport {
+                    RenderViewport {
                         x: 0,
                         y: 0,
                         width,
                         height,
-                    },
+                    }
+                    .uniform(feed.size, uniforms.viewport[3]),
                     false,
                     false,
                     lighting,
-                    uniforms.viewport[3],
                     false,
                 );
+                if self.static_sky {
+                    u.sky[3] = 0.;
+                }
                 u.lights = uniforms.lights;
                 u.blockers = uniforms.blockers;
                 u.projection[3] = uniforms.projection[3];
@@ -1205,21 +1231,15 @@ fn create_scene_bind_group(
 
 fn frame_uniforms(
     camera: EngineCamera,
-    v: &RenderViewport,
+    viewport: [f32; 4],
     normals: bool,
     selection: bool,
     l: Lighting,
-    time: f32,
     srgb: bool,
 ) -> FrameUniforms {
     let vector = |[x, y, z]: [f32; 3], w| [x, y, z, w];
     FrameUniforms {
-        viewport: [
-            v.width as f32 / v.height as f32,
-            v.width as f32,
-            v.height as f32,
-            time,
-        ],
+        viewport,
         camera_position: vector(camera.position, camera.ortho as u8 as f32),
         camera_orientation: [
             camera.yaw,
@@ -1251,13 +1271,13 @@ fn frame_uniforms(
         grass_options: [
             l.grass_blend.clamp(0., 1.),
             l.grass_variation.clamp(0., 1.),
-            0.,
+            l.grass_density,
             0.,
         ],
     }
 }
 
-struct RenderViewport {
+pub struct RenderViewport {
     x: u32,
     y: u32,
     width: u32,
@@ -1265,6 +1285,20 @@ struct RenderViewport {
 }
 
 impl RenderViewport {
+    pub fn size(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+
+    // Project for the displayed aspect ratio, sample textures in render pixels.
+    fn uniform(&self, [width, height]: [u32; 2], time: f32) -> [f32; 4] {
+        [
+            self.width as f32 / self.height as f32,
+            width as f32,
+            height as f32,
+            time,
+        ]
+    }
+
     fn new(rect: egui::Rect, pixels_per_point: f32, target_width: u32, target_height: u32) -> Self {
         let x = (rect.min.x * pixels_per_point)
             .floor()
@@ -1558,5 +1592,10 @@ mod tests {
         );
         assert_eq!(high_dpi.width, 520);
         assert_eq!(high_dpi.height, 564);
+        assert_eq!(
+            high_dpi.uniform([320, 180], 2.0),
+            [520.0 / 564.0, 320.0, 180.0, 2.0]
+        );
+        assert_eq!(high_dpi.size(), [520, 564]);
     }
 }

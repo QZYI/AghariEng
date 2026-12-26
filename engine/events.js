@@ -73,13 +73,15 @@ const searches = {
   FindByName(name) {
     return this.FindFirst((e) => e.Name === name);
   },
+  FindByAnnotation(name,value) { return this.FindByProperty(name,value); },
+  FindAllByAnnotation(name,value) { return this.FindAllByProperty(name,value); },
   FindByProperty(name, value) {
     return this.FindFirst((e) => matchesProperty(e, name, value));
   },
   FindAllByProperty(name, value) {
     return scopeOf(this).filter((e) => matchesProperty(e, name, value));
   },
-  Query({ properties = {}, layer, component, group, active, name } = {}) {
+  Query({ annotations = {}, properties = annotations, layer, component, group, active, name } = {}) {
     const criteria = Object.entries(properties);
     return scopeOf(this).filter(
       (e) =>

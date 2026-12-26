@@ -7,6 +7,111 @@ use i_overlay::{
 type Shapes = Vec<Vec<Vec<[f32; 2]>>>;
 pub type Regions = Vec<Vec<Vec<Pos2>>>;
 
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Tool {
+    #[default]
+    Move,
+    Points,
+    Bend,
+    Pencil,
+    Rectangle,
+    Oval,
+    Text,
+}
+
+pub fn preset(e: &mut Element, name: &str) {
+    e.handles.clear();
+    e.contours.clear();
+    e.points = match name {
+        "Oval" | "Ring" => {
+            let k = 0.2761424;
+            e.handles = vec![
+                [[-k, 0.], [k, 0.]],
+                [[0., -k], [0., k]],
+                [[k, 0.], [-k, 0.]],
+                [[0., k], [0., -k]],
+            ];
+            if name == "Ring" {
+                e.contours.push(
+                    (0..48)
+                        .map(|i| {
+                            (Vec2::splat(0.5)
+                                + Vec2::angled(i as f32 * std::f32::consts::TAU / 48.) * 0.32)
+                                .into()
+                        })
+                        .collect(),
+                );
+            }
+            vec![[0.5, 0.], [1., 0.5], [0.5, 1.], [0., 0.5]]
+        }
+        "Star" => (0..10)
+            .map(|i| {
+                (Vec2::splat(0.5)
+                    + Vec2::angled(std::f32::consts::TAU * (i as f32 / 10. - 0.25))
+                        * if i % 2 == 0 { 0.5 } else { 0.22 })
+                .into()
+            })
+            .collect(),
+        _ => vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+    };
+}
+fn distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    p.distance(a + d * ((p - a).dot(d) / d.length_sq().max(1e-8)).clamp(0., 1.))
+}
+pub fn hit(rings: &[&[Pos2]], p: Pos2, padding: f32) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        let Some(mut a) = ring.last().copied() else {
+            continue;
+        };
+        for &b in *ring {
+            if distance(p, a, b) <= padding {
+                return true;
+            }
+            if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+                inside = !inside;
+            }
+            a = b;
+        }
+    }
+    inside
+}
+// Iterative Douglas-Peucker on a closed loop, split at the farthest anchor.
+pub fn simplify(points: &[Pos2], tolerance: f32) -> Vec<Pos2> {
+    if points.len() < 4 {
+        return points.to_vec();
+    }
+    let n = points.len();
+    let far = (1..n)
+        .max_by(|&a, &b| {
+            points[a]
+                .distance_sq(points[0])
+                .total_cmp(&points[b].distance_sq(points[0]))
+        })
+        .unwrap();
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[far] = true;
+    let mut stack = vec![(0, far), (far, n)];
+    while let Some((a, b)) = stack.pop() {
+        if let Some((i, d)) = (a + 1..b)
+            .map(|i| (i, distance(points[i], points[a], points[b % n])))
+            .max_by(|x, y| x.1.total_cmp(&y.1))
+            && d > tolerance
+        {
+            keep[i] = true;
+            stack.extend([(a, i), (i, b)]);
+        }
+    }
+    let out = points
+        .iter()
+        .zip(keep)
+        .filter_map(|(&p, k)| k.then_some(p))
+        .collect::<Vec<_>>();
+    if out.len() < 3 { points.to_vec() } else { out }
+}
+
 fn cubic(e: &Element, i: usize) -> [Pos2; 4] {
     let j = (i + 1) % e.points.len();
     let a = Pos2::from(e.points[i]);
@@ -77,20 +182,20 @@ pub fn edit(
     r: Rect,
     pivot: Pos2,
     painter: &egui::Painter,
+    tool: Tool,
 ) -> bool {
     let rot = Rot2::from_angle(e.rotation);
     let screen = |p: Pos2| pivot + rot * (r.min + r.size() * p.to_vec2() - pivot);
     let size = r.size().max(Vec2::splat(0.001));
     let local = |v: Vec2| rot.inverse() * v / size;
-    let (double, pointer, alt) = ui.input(|i| {
+    let (click, pointer, alt) = ui.input(|i| {
         (
-            i.pointer
-                .button_double_clicked(egui::PointerButton::Primary),
+            i.pointer.button_clicked(egui::PointerButton::Primary),
             i.pointer.interact_pos(),
             i.modifiers.alt,
         )
     });
-    if double
+    if tool == Tool::Points
         && e.points.len() + e.contours.iter().map(Vec::len).sum::<usize>() < 4096
         && let Some(p) = pointer.filter(|p| ui.clip_rect().contains(*p))
     {
@@ -112,8 +217,12 @@ pub fn edit(
             }
         }
         if !at_anchor && nearest.0 < 8. && (0.001..0.999).contains(&nearest.2) {
-            split(e, nearest.1, nearest.2);
-            return true;
+            painter.circle_stroke(p, 5., (1.5, crate::icons::TEAL));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            if click {
+                split(e, nearest.1, nearest.2);
+                return true;
+            }
         }
     }
     let mut changed = false;
@@ -133,7 +242,9 @@ pub fn edit(
             changed = true;
         }
         if dot.dragged() {
-            if alt && let Some(p) = pointer {
+            if (tool == Tool::Bend || alt)
+                && let Some(p) = pointer
+            {
                 let d = local(p - anchor);
                 e.handles.resize(e.points.len(), Default::default());
                 e.handles[i] = [(-d).into(), d.into()];
@@ -345,6 +456,33 @@ pub fn triangles(regions: &Regions) -> (Vec<Pos2>, Vec<u32>) {
         }
     }
     (pts, ids)
+}
+#[test]
+fn hit_respects_holes_and_overshoot() {
+    let mut e = Element::default();
+    preset(&mut e, "Ring");
+    let r = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.));
+    let shape = regions(&e, r, r.center(), &path(&e, r)).unwrap();
+    let rings = shape
+        .iter()
+        .flatten()
+        .map(Vec::as_slice)
+        .collect::<Vec<_>>();
+    assert!(!hit(&rings, r.center(), 0.));
+    assert!(hit(&rings, egui::pos2(5., 50.), 0.));
+    preset(&mut e, "Rectangle");
+    e.handles.resize(4, Default::default());
+    e.handles[0][1] = [0., -1.];
+    e.handles[1][0] = [0., -1.];
+    assert!(hit(&[&path(&e, r)], egui::pos2(50., -50.), 0.));
+    let line = [
+        r.left_top(),
+        r.center_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ];
+    assert_eq!(simplify(&line, 1.).len(), 4);
 }
 #[test]
 fn split_preserves_cubic() {

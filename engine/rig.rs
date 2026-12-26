@@ -154,6 +154,7 @@ impl Sheet {
             .cloned()
             .unwrap_or_default();
         let mut events_changed = false;
+        let mut ease = None;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .button(if timeline.playing { "Pause" } else { "Play" })
@@ -196,6 +197,30 @@ impl Sheet {
                 next.components.animation.as_mut().unwrap().looping = self.looping;
                 commands.push(UiCommand::UpdateEntity(next));
             }
+            ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
+                use crate::motion::Ease::*;
+                let current = tracks.iter().find_map(|e| {
+                    e.components
+                        .animation
+                        .as_ref()?
+                        .keys
+                        .iter()
+                        .find(|k| self.selected.contains(&(e.id, k.time.to_bits())))
+                        .map(|k| k.easing)
+                });
+                ui.menu_button("Easing", |ui| {
+                    ui.weak("From selected poses");
+                    for choice in [Linear, In, Out, InOut, Sine, Back] {
+                        if ui
+                            .selectable_label(current == Some(choice), format!("{choice:?}"))
+                            .clicked()
+                        {
+                            ease = Some(choice);
+                            ui.close();
+                        }
+                    }
+                });
+            });
             let mut add = marker;
             ui.menu_button("Events", |ui| {
                 ui.horizontal(|ui| {
@@ -402,7 +427,8 @@ impl Sheet {
                 .map(|(item, _)| item)
                 .collect();
         }
-        if (delete || shift.is_some_and(|d| d != 0.)) && !self.selected.is_empty() {
+        if (ease.is_some() || delete || shift.is_some_and(|d| d != 0.)) && !self.selected.is_empty()
+        {
             let mut batch = all.to_vec();
             let delta = shift.unwrap_or(0.);
             let mut moved = BTreeSet::new();
@@ -414,6 +440,9 @@ impl Sheet {
                         }
                         if delete {
                             return false;
+                        }
+                        if let Some(value) = ease {
+                            k.easing = value;
                         }
                         k.time += delta;
                         moved.insert((e.id, k.time.to_bits()));

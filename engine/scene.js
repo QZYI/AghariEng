@@ -103,7 +103,8 @@ function castMesh(origin, direction, radius, limit, entity, points, indices) {
 
 const decodedAssets = new Map();
 let usedCamera = null;
-resolution = Object.freeze({ Width: 1, Height: 1 });
+let resolution = Object.freeze({ Width: 1, Height: 1 });
+let renderResolution = null;
 let timeScale=1,paused=false;
 let uptime = 0,
   streaming = true,
@@ -144,6 +145,24 @@ let osCommands={};
 const OS=Object.freeze({
   GetInfo(){return JSON.parse(__projectIO("os",""));},
   UnixTime(){return Date.now()/1000;},
+  MonotonicTime(){return __now()/1000;},
+  GetWindowInfo(){return JSON.parse(__projectIO("window",""));},
+  DateTime(seconds=Date.now()/1000,utc=false){
+    const d=new Date(seconds*1000);
+    if(!Number.isFinite(seconds)||!Number.isFinite(d.getTime()))throw RangeError("Invalid date");
+    const part=k=>d["get"+(utc?"UTC":"")+k]();
+    return {year:part("FullYear"),month:part("Month")+1,day:part("Date"),weekday:part("Day"),
+      hour:part("Hours"),minute:part("Minutes"),second:part("Seconds"),offsetMinutes:utc?0:-d.getTimezoneOffset()};
+  },
+  SetWindowSize(width,height){
+    if(!Number.isInteger(width)||!Number.isInteger(height)||width<720||height<480||width>7680||height>4320)
+      throw RangeError("Expected a window between 720x480 and 7680x4320");
+    osCommands.size=[width,height];
+  },
+  SetFullscreen(enabled){
+    if(typeof enabled!=="boolean") throw TypeError("Expected a boolean");
+    osCommands.fullscreen=enabled;
+  },
   SetWindowTitle(title){
     if(typeof title!=="string"||title.length>256||title.includes("\0"))throw TypeError("Invalid window title");
     osCommands.title=title;
@@ -188,6 +207,17 @@ const Scene = Object.freeze({
     if (value !== null && (!(value instanceof Camera) || !entities.includes(value)))
       throw new TypeError("UsedCamera expects a camera in this scene or null");
     usedCamera = value;
+  },
+  get RenderResolution() {
+    return renderResolution ?? resolution;
+  },
+  SetRenderResolution(Width, Height) {
+    if (![Width, Height].every(n => Number.isInteger(n) && n >= 1 && n <= 4096))
+      throw new RangeError("Render width and height must be integers from 1 to 4096 pixels");
+    renderResolution = Object.freeze({ Width, Height });
+  },
+  ResetRenderResolution() {
+    renderResolution = null;
   },
   get TimeScale(){return timeScale},
   set TimeScale(v){if(!Number.isFinite(v)||v<0)throw RangeError("TimeScale must be finite and nonnegative");timeScale=v},

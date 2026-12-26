@@ -1,0 +1,45 @@
+{
+  "size": 256,
+  "output": 2,
+  "nodes": [
+    {
+      "id": 1,
+      "kind": "FBM",
+      "scale": 32,
+      "position": [
+        20,
+        30
+      ],
+      "inputs": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "Ramp",
+      "inputs": [
+        1,
+        null,
+        null
+      ],
+      "position": [
+        300,
+        30
+      ],
+      "color": [
+        0.66,
+        0.47,
+        0.25,
+        1
+      ],
+      "end": [
+        1,
+        0.91,
+        0.69,
+        1
+      ]
+    }
+  ]
+}
